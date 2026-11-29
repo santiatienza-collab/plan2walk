@@ -65,7 +65,7 @@ export function open(src, w, h, r) {
 }
 
 /** Componentes conexos (8 vecinos) de una máscara. */
-function components(mask, w, h) {
+export function components(mask, w, h) {
   const seen = new Uint8Array(w * h), comps = [], stack = [];
   for (let s = 0; s < mask.length; s++) {
     if (!mask[s] || seen[s]) continue;
@@ -268,6 +268,24 @@ export function buildWalls(plan, { color, tol, minSize, thin = 0, thickness = 4,
   return walls;
 }
 
+/** ¿Hay estructura principal a menos de maxLen píxeles siguiendo la línea de la pieza por alguno de sus extremos? */
+function alignedWithNet(c, net, w, h, maxLen) {
+  const horiz = c.x1 - c.x0 >= c.y1 - c.y0;
+  const cy = Math.round((c.y0 + c.y1) / 2), cx = Math.round((c.x0 + c.x1) / 2);
+  const hit = (x, y) => {
+    for (let k = -2; k <= 2; k++) {
+      const xx = horiz ? x : x + k, yy = horiz ? y + k : y;
+      if (xx >= 0 && yy >= 0 && xx < w && yy < h && net[yy * w + xx]) return true;
+    }
+    return false;
+  };
+  for (let d = 1; d <= maxLen; d++) {
+    if (horiz) { if (hit(c.x0 - d, cy) || hit(c.x1 + d, cy)) return true; }
+    else if (hit(cx, c.y0 - d) || hit(cx, c.y1 + d)) return true;
+  }
+  return false;
+}
+
 /** Para cada píxel: ¿está en un tramo horizontal o vertical de >= 14 px? */
 export function straightRuns(mask, w, h) {
   const ok = new Uint8Array(w * h), MIN = 14;
@@ -326,12 +344,26 @@ function filterComponents(walls, w, h, minSize, onlyMain) {
     main.x0 = Math.min(main.x0, c.x0); main.x1 = Math.max(main.x1, c.x1);
     main.y0 = Math.min(main.y0, c.y0); main.y1 = Math.max(main.y1, c.y1);
   }
+  const extent = Math.max(main.x1 - main.x0, main.y1 - main.y0, 1);
   const limit = Math.max(minSize, onlyMain ? largest * 0.012 : 0);
   const runs = onlyMain ? straightRuns(walls, w, h) : null;
+  const net = new Uint8Array(w * h);
+  if (onlyMain) for (const c of comps) if (c.cells.length >= largest * 0.25) for (const p of c.cells) net[p] = 1;
   for (const c of comps) {
     const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
     // piezas sueltas curvas (coches, motos, letras): las paredes son rectas y siguen los ejes
     if (onlyMain && c.cells.length < largest * 0.25 && orthogonality(c, runs) < 0.5) {
+      for (const p of c.cells) walls[p] = 0;
+      continue;
+    }
+    // restos cortos y pequeños (trozos de coches, muebles, letras); los tabiques son largos
+    if (onlyMain && c.cells.length < largest * 0.05 && Math.max(c.x1 - c.x0, c.y1 - c.y0) < extent * 0.08) {
+      for (const p of c.cells) walls[p] = 0;
+      continue;
+    }
+    // piezas cortas que no continúan ninguna pared (arcos de coches, muebles, letras): flotan en la estancia
+    if (onlyMain && c.cells.length < largest * 0.25 && Math.max(c.x1 - c.x0, c.y1 - c.y0) < extent * 0.12 &&
+        !alignedWithNet(c, net, w, h, Math.round(extent * 0.07))) {
       for (const p of c.cells) walls[p] = 0;
       continue;
     }
