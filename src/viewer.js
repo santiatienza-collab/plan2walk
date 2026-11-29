@@ -103,7 +103,7 @@ export class Viewer {
     if (walk) {
       this.pitch = 0;
     } else {
-      this.#frameOrbit();
+      if (this.opts) this.#frameOrbit();
       if (document.pointerLockElement) document.exitPointerLock();
     }
   }
