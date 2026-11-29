@@ -6,14 +6,15 @@ import {
 
 const $ = id => document.getElementById(id);
 const viewer = new Viewer($('view'));
-let plan = null, wallColor = [0, 0, 0], wallT = 4, fills = 0, timer = null;
+window.__viewer = viewer; // depuración
+let plan = null, wallColor = [0, 0, 0], wallT = 4, fills = 0, darkThr = 0, timer = null;
 
 const status = msg => { $('status').textContent = msg || ''; };
 
 function readOpts() {
   return {
     color: wallColor, tol: +$('tol').value,
-    minSize: +$('min').value, thin: +$('thin').value, thickness: wallT,
+    minSize: +$('min').value, thin: +$('thin').value, thickness: wallT, darkThr,
     furniture: $('furn').checked, onlyMain: $('onlyMain').checked,
     meters: +$('meters').value, wallHeight: +$('wh').value, ceiling: $('ceiling').checked,
   };
@@ -51,7 +52,7 @@ const schedule = () => { clearTimeout(timer); timer = setTimeout(rebuild, 120); 
 function autoTune() {
   const mask = maskByColor(plan, wallColor, +$('tol').value);
   wallT = estimateThickness(mask, plan.w, plan.h);
-  $('thin').value = chooseThin(fills);
+  $('thin').value = darkThr ? 2 : chooseThin(fills);
 }
 
 async function loadSource(src) {
@@ -68,6 +69,7 @@ async function loadSource(src) {
   wallColor = det.color;
   $('tol').value = det.tol;
   fills = det.fills;
+  darkThr = det.darkThr;
   autoTune();
   $('controls').hidden = false;
   viewer.reset();
