@@ -310,11 +310,19 @@ export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, dar
       if (isDark(d[i * 4], d[i * 4 + 1], d[i * 4 + 2])) dark[i] = 1;
       if (near[i] && !walls[i] && dark[i]) walls[i] = 1;
     }
-    // tabiques dibujados en negro macizo: barras de >= 5 px que tocan una pared ya detectada
-    const touch = dilate(walls, w, h, 3);
-    for (const c of components(open(dark, w, h, 2), w, h)) {
-      if (c.cells.some(p => touch[p])) for (const p of c.cells) walls[p] = 1;
+    // tabiques dibujados en negro macizo: barras de >= 5 px, largas y rectas (los sanitarios, camas y
+    // muebles son manchas cortas o líneas de 1-2 px)
+    // las líneas dobles (dos trazos con un hueco claro) se cierran para formar una sola barra
+    const bars = open(erode(dilate(dark, w, h, 3), w, h, 3), w, h, 2);
+    const barRuns = straightRuns(bars, w, h, 40);
+    const minLen = Math.max(80, Math.round(Math.min(w, h) * 0.09));
+    const nearWall = dilate(open(walls, w, h, 2), w, h, 6); // un tabique termina pegado a un muro; una cama o un mueble, no
+    const add = [];
+    for (const c of components(bars, w, h)) {
+      if (Math.max(c.x1 - c.x0, c.y1 - c.y0) < minLen || orthogonality(c, barRuns) < 0.8) continue;
+      if (c.cells.some(p => nearWall[p])) add.push(c);
     }
+    for (const c of add) for (const p of c.cells) walls[p] = 1;
   }
   // rellena huecos finos (rayado de los muros, dobles líneas) antes de quitar líneas finas
   if (close > 0) walls = erode(dilate(walls, w, h, close), w, h, close);
@@ -348,6 +356,49 @@ function alignedWithNet(c, net, w, h, maxLen) {
   return false;
 }
 
+/** Distancia (manhattan, en píxeles) de cada celda a la máscara src. */
+function distanceTo(src, w, h) {
+  const INF = 1e9, d = new Float32Array(w * h);
+  for (let i = 0; i < d.length; i++) d[i] = src[i] ? 0 : INF;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    if (x > 0 && d[i - 1] + 1 < d[i]) d[i] = d[i - 1] + 1;
+    if (y > 0 && d[i - w] + 1 < d[i]) d[i] = d[i - w] + 1;
+  }
+  for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) {
+    const i = y * w + x;
+    if (x < w - 1 && d[i + 1] + 1 < d[i]) d[i] = d[i + 1] + 1;
+    if (y < h - 1 && d[i + w] + 1 < d[i]) d[i] = d[i + w] + 1;
+  }
+  return d;
+}
+
+/** Solidez de una pieza = área / área de su casco convexo. Barras y muros ~1; contornos huecos y curvos < 0.6. */
+export function solidity(c, w) {
+  const pts = [];
+  for (const p of c.cells) pts.push([p % w, (p / w) | 0]);
+  pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  const hull = lower.slice(0, -1).concat(upper.slice(0, -1));
+  let area = 0;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i], b = hull[(i + 1) % hull.length];
+    area += a[0] * b[1] - b[0] * a[1];
+  }
+  area = Math.abs(area) / 2;
+  return area > 0 ? Math.min(1, c.cells.length / area) : 1;
+}
+
 /** Para cada píxel: ¿está en un tramo horizontal o vertical de >= 14 px? */
 export function straightRuns(mask, w, h, MIN = 14) {
   const ok = new Uint8Array(w * h);
@@ -375,7 +426,7 @@ export function straightRuns(mask, w, h, MIN = 14) {
 }
 
 /** Fracción de la pieza formada por tramos rectos. Paredes ~1; coches y letras < 0.5. */
-function orthogonality(c, ok) {
+export function orthogonality(c, ok) {
   let n = 0;
   for (const p of c.cells) n += ok[p];
   return n / c.cells.length;
@@ -411,6 +462,15 @@ function filterComponents(walls, w, h, minSize, onlyMain) {
   const extent = Math.max(main.x1 - main.x0, main.y1 - main.y0, 1);
   const limit = Math.max(minSize, onlyMain ? largest * 0.012 : 0);
   const runs = runsAll;
+  const inNet = new Set(comps.filter(c => c.cells.length >= largest * 0.25));
+  let netDist = null, wallThick = 0;
+  if (onlyMain) {
+    const big = [...inNet].sort((a, b) => b.cells.length - a.cells.length).slice(0, 3);
+    wallThick = big.reduce((t, c) => t + meanThickness(c, walls, w, h), 0) / big.length;
+    const netMask = new Uint8Array(w * h);
+    for (const c of inNet) for (const p of c.cells) netMask[p] = 1;
+    netDist = distanceTo(netMask, w, h);
+  }
   const net = new Uint8Array(w * h);
   if (onlyMain) for (const c of comps) if (c.cells.length >= largest * 0.25) for (const p of c.cells) net[p] = 1;
   for (const c of comps) {
@@ -430,6 +490,17 @@ function filterComponents(walls, w, h, minSize, onlyMain) {
         !alignedWithNet(c, net, w, h, Math.round(extent * 0.07))) {
       for (const p of c.cells) walls[p] = 0;
       continue;
+    }
+    // piezas flotando en mitad de una estancia, lejos de toda pared (coches, muebles, mesas): un
+    // tabique toca o queda casi pegado a otro muro. Las pegadas a una pared se conservan.
+    if (onlyMain && !inNet.has(c) && c.cells.length < largest * 0.5) {
+      let near = Infinity;
+      for (const p of c.cells) if (netDist[p] < near) near = netDist[p];
+      const slim = meanThickness(c, walls, w, h) < wallThick * 0.75;
+      if ((near > extent * 0.03 && slim) || Math.max(c.x1 - c.x0, c.y1 - c.y0) < extent * 0.04) {
+        for (const p of c.cells) walls[p] = 0;
+        continue;
+      }
     }
     const outside = onlyMain && (cx < main.x0 || cx > main.x1 || cy < main.y0 || cy > main.y1);
     if (outside || c.cells.length < limit || (onlyMain && meanThickness(c, walls, w, h) < 3)) {

@@ -6,7 +6,6 @@ import {
 
 const $ = id => document.getElementById(id);
 const viewer = new Viewer($('view'));
-window.__viewer = viewer; // depuración
 let plan = null, wallColor = [0, 0, 0], wallT = 4, fills = 0, darkThr = 0, timer = null;
 
 const status = msg => { $('status').textContent = msg || ''; };
