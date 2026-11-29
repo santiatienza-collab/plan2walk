@@ -11,7 +11,8 @@ button { cursor: pointer; }
 
 /* ---------- barra superior ---------- */
 #top { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
-.brand { font-weight: 700; font-size: 17px; letter-spacing: .2px; }
+.brand { font-weight: 700; font-size: 17px; letter-spacing: .2px; cursor: pointer; user-select: none; }
+.brand:hover { opacity: .85; }
 .brand b { color: var(--acc); }
 .pname { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 5px 8px; width: 170px; max-width: 38vw; }
 .pname:hover, .pname:focus { border-color: var(--line); background: var(--panel2); outline: none; }
@@ -117,3 +118,6 @@ body.client .brand::after { content: ' · ' attr(data-name); font-weight: 400; c
   #top { gap: 6px; }
   .pname { width: 110px; }
 }
+
+body.client #home { display: none !important; }
+#tools .tool:disabled { cursor: default; }

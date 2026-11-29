@@ -540,12 +540,16 @@ export class Editor {
       ctx.beginPath();
       ctx.moveTo(-half, -t / 2); ctx.lineTo(-half, t / 2); ctx.moveTo(half, -t / 2); ctx.lineTo(half, t / 2);
       ctx.stroke();
-      const hx = o.flip ? half : -half, R = half * 2;
+      // bisagra en un extremo (mirror = extremo final) y apertura hacia +n o -n (flip)
+      const R = half * 2, hx = o.mirror ? half : -half, closed = o.mirror ? Math.PI : 0, open = o.flip ? -Math.PI / 2 : Math.PI / 2;
+      let delta = open - closed;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
       ctx.beginPath();
       ctx.moveTo(hx, 0); ctx.lineTo(hx, o.flip ? -R : R); // hoja abierta
       ctx.stroke();
       ctx.beginPath();
-      ctx.arc(hx, 0, R, o.flip ? Math.PI : 0, o.flip ? Math.PI * 1.5 : Math.PI / 2, false); // recorrido de la hoja
+      ctx.arc(hx, 0, R, closed, open, delta < 0); // recorrido de la hoja
       ctx.stroke();
     } else if (o.type === 'window') {
       ctx.beginPath();

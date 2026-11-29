@@ -280,14 +280,62 @@ export function autoOpenings(st) {
   return n;
 }
 
+/**
+ * Crea puertas a partir de los arcos de apertura dibujados en el plano. Cada arco da la bisagra, el
+ * extremo opuesto del hueco y el lado hacia el que se abre. Se unen a los extremos de muro más cercanos.
+ */
+export function addArcDoors(st, arcs) {
+  const nearestVertex = (p, tol) => {
+    let best = null, bd = tol;
+    for (const [id, v] of Object.entries(st.vertices)) {
+      const d = Math.hypot(v.x - p.x, v.y - p.y);
+      if (d < bd) { bd = d; best = +id; }
+    }
+    return best;
+  };
+  let n = 0;
+  for (const a of arcs) {
+    const tol = 0.5 * a.R + 4;
+    let vh = nearestVertex(a.hinge, tol), vs = nearestVertex(a.strike, tol);
+    // si solo un extremo toca un muro, el otro se apoya en el muro más cercano (se parte en ese punto)
+    const onWall = p => {
+      let best = null, bd = 0.35 * a.R + 3;
+      for (const w of st.walls) { const q = pointToWall(st, w, p.x, p.y); if (q.dist < bd && q.s > 0.04 && q.s < 0.96) { bd = q.dist; best = { w, q }; } }
+      return best ? splitWall(st, best.w, best.q.s, best.q.cx, best.q.cy) : null;
+    };
+    if (vh !== null && vs === null) vs = onWall(a.strike);
+    else if (vs !== null && vh === null) vh = onWall(a.hinge);
+    if (vh === null || vs === null || vh === vs) continue;
+    const H = st.vertices[vh], S = st.vertices[vs], d = Math.hypot(S.x - H.x, S.y - H.y);
+    if (d < 0.55 * a.R || d > 1.5 * a.R) continue;
+    let wall = st.walls.find(w => (w.a === vh && w.b === vs) || (w.a === vs && w.b === vh));
+    if (!wall) {
+      const tt = st.walls.filter(w => [vh, vs].includes(w.a) || [vh, vs].includes(w.b)).map(w => w.t);
+      wall = addWall(st, vh, vs, tt.length ? tt.reduce((x, y) => x + y, 0) / tt.length : defaultThickness(st));
+      if (!wall) continue;
+    }
+    const g = wallGeom(st, wall);
+    const mid = { x: (H.x + S.x) / 2, y: (H.y + S.y) / 2 };
+    const flip = g.nx * a.swing.x + g.ny * a.swing.y < 0; // la hoja se abre hacia -n
+    const mirror = wall.b === vh; // bisagra en el extremo final del muro
+    st.openings = st.openings.filter(o => o.wall !== wall.id);
+    const wm = d * st.scale;
+    st.openings.push({ id: uid(st), wall: wall.id, pos: 0.5, width: wm, type: 'door', sill: 0, height: 2.1, auto: true, flip, mirror });
+    void mid;
+    n++;
+  }
+  return n;
+}
+
 /** Crea el proyecto a partir de muros vectorizados. */
-export function fromVector(g, { scale, imgW, imgH, name }) {
+export function fromVector(g, { scale, imgW, imgH, name, arcs = [] }) {
   const st = newState();
   st.scale = scale; st.imgW = imgW; st.imgH = imgH;
   if (name) st.name = name;
   const map = new Map();
   g.vertices.forEach((v, i) => { map.set(i, addVertex(st, v.x, v.y)); });
   for (const w of g.walls) addWall(st, map.get(w.a), map.get(w.b), w.t);
+  addArcDoors(st, arcs);
   autoOpenings(st);
   return st;
 }

@@ -285,11 +285,66 @@ function removeFurniture(mask, w, h, t) {
  * forma un tramo recto largo (tabiques): la cresta de un arco apenas mide ~1 m y va curvándose,
  * y su hoja es un tramo corto. El paso de la puerta queda libre.
  */
-export function removeDoors(walls, w, h) {
+export function removeDoors(walls, w, h, info) {
   const thick = open(walls, w, h, 5);
   const L = Math.max(48, Math.round(Math.min(w, h) * 0.05));
   const keep = straightRuns(walls, w, h, L);
-  for (let i = 0; i < walls.length; i++) if (walls[i] && !thick[i] && !keep[i]) walls[i] = 0;
+  if (info) info.arcs = new Uint8Array(w * h);
+  for (let i = 0; i < walls.length; i++) {
+    if (walls[i] && !thick[i] && !keep[i]) { walls[i] = 0; if (info) info.arcs[i] = 1; }
+  }
+}
+
+/** Líneas oscuras del plano que no son muro (arcos de puertas, muebles, texto), separadas de los muros. */
+export function darkLines(plan, wallsMask, thr = 140) {
+  const { w, h, data } = plan, out = new Uint8Array(w * h), near = dilate(wallsMask, w, h, 3);
+  for (let i = 0; i < out.length; i++) {
+    if (near[i]) continue;
+    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+    if (0.299 * r + 0.587 * g + 0.114 * b < thr && Math.max(r, g, b) - Math.min(r, g, b) < 60) out[i] = 1;
+  }
+  return out;
+}
+
+/**
+ * Busca arcos de apertura de puertas entre lo que el filtro descartó. Un arco es un cuarto de círculo:
+ * tres esquinas de su recuadro tocan trazo y la cuarta (opuesta a la bisagra) queda vacía. La bisagra
+ * es la esquina opuesta a la vacía; el lado de la hoja abierta tiene trazo y el lado del hueco no.
+ */
+export function findDoorArcs(mask, w, h) {
+  const out = [];
+  for (const c of components(mask, w, h)) {
+    const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
+    if (bw < 14 || bh < 14 || bw > 260 || bh > 260) continue;
+    const ratio = bw / bh, density = c.cells.length / (bw + bh);
+    if (ratio < 0.6 || ratio > 1.7 || density < 0.7 || density > 5.5) continue;
+    const R = (bw + bh) / 2;
+    const C = [[c.x0, c.y0], [c.x1 + 1, c.y0], [c.x1 + 1, c.y1 + 1], [c.x0, c.y1 + 1]];
+    const pts = c.cells.map(p => [(p % w) + 0.5, ((p / w) | 0) + 0.5]);
+    const dmin = C.map(([cx, cy]) => Math.min(...pts.map(([px, py]) => Math.hypot(px - cx, py - cy))));
+    let D = 0;
+    for (let i = 1; i < 4; i++) if (dmin[i] > dmin[D]) D = i;
+    const H = (D + 2) % 4, A1 = (H + 1) % 4, A2 = (H + 3) % 4;
+    if (dmin[D] < 0.22 * R) continue; // no es un cuarto de círculo
+    if (dmin[H] > 0.2 * R + 3 || dmin[A1] > 0.2 * R + 3 || dmin[A2] > 0.2 * R + 3) continue;
+    const near = (a, b) => {
+      let n = 0;
+      const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy || 1;
+      for (const [px, py] of pts) {
+        const u = Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / L2));
+        if (Math.hypot(px - (a[0] + dx * u), py - (a[1] + dy * u)) <= 2.5) n++;
+      }
+      return n;
+    };
+    const n1 = near(C[H], C[A1]), n2 = near(C[H], C[A2]);
+    const leaf = n1 >= n2 ? A1 : A2, chord = leaf === A1 ? A2 : A1;
+    const sx = C[leaf][0] - C[H][0], sy = C[leaf][1] - C[H][1], sl = Math.hypot(sx, sy) || 1;
+    out.push({
+      R, hinge: { x: C[H][0], y: C[H][1] }, strike: { x: C[chord][0], y: C[chord][1] },
+      swing: { x: sx / sl, y: sy / sl },
+    });
+  }
+  return out;
 }
 
 /**
@@ -299,7 +354,7 @@ export function removeDoors(walls, w, h) {
  *  furniture: quita piezas macizas compactas.
  *  onlyMain: descarta lo que queda fuera de la vivienda (logos, leyendas, miniaturas).
  */
-export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, doors = true, furniture = false, onlyMain = false }) {
+export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, doors = true, furniture = false, onlyMain = false }, info) {
   const { w, h } = plan;
   let walls = maskByColor(plan, color, tol);
   if (darkThr) {
@@ -327,7 +382,7 @@ export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, dar
   // rellena huecos finos (rayado de los muros, dobles líneas) antes de quitar líneas finas
   if (close > 0) walls = erode(dilate(walls, w, h, close), w, h, close);
   if (thin > 0) walls = open(walls, w, h, thin);
-  if (doors) removeDoors(walls, w, h);
+  if (doors) removeDoors(walls, w, h, info);
   if (furniture) {
     // rellenos grandes (suelos o habitaciones del mismo tono)
     const fills = open(walls, w, h, Math.max(3, Math.round(Math.min(w, h) * 0.02)));

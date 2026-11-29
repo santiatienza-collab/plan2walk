@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin } from './planParser.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines } from './planParser.js';
 import { vectorize } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
@@ -58,9 +58,12 @@ const ICON = {
   fit: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   dims: '<path d="M3 7v10M21 7v10M3 12h18"/>',
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
 };
 const ic = k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`;
 const TOOLS = [
+  ['undo', 'Deshacer', 'undo'], ['redo', 'Rehacer', 'redo'], null,
   ['select', 'Selec.', 'select'], ['wall', 'Muro', 'wall'], ['opening:door', 'Puerta', 'door'], ['opening:window', 'Ventana', 'window'],
   ['opening:open', 'Paso', 'open'], ['furniture', 'Mueble', 'furniture'], ['measure', 'Medir', 'measure'], ['calibrate', 'Escala', 'calibrate'],
   null, ['fit', 'Ajustar', 'fit'], ['dims', 'Cotas', 'dims'], ['image', 'Fondo', 'image'],
@@ -70,6 +73,8 @@ function buildTools() {
   $('tools').querySelectorAll('.tool').forEach(b => { b.onclick = () => pickTool(b.dataset.tool); });
 }
 function pickTool(key) {
+  if (key === 'undo') return store.undo();
+  if (key === 'redo') return store.redo();
   if (key === 'fit') return editor.fit();
   if (key === 'dims') { editor.showDims = !editor.showDims; editor.dirty = true; return markTools(); }
   if (key === 'image') { editor.showImage = !editor.showImage; editor.dirty = true; return markTools(); }
@@ -115,16 +120,21 @@ async function importSource(src, name) {
 }
 
 function runDetection(initial, name) {
+  const info = {};
   const walls = buildWalls(plan, {
     color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr,
     furniture: opts.furniture, onlyMain: opts.onlyMain,
-  });
+  }, info);
   const g = vectorize(walls, plan.w, plan.h);
+  // los arcos están entre lo descartado y entre las líneas oscuras que no son muro
+  const lines = darkLines(plan, walls);
+  if (info.arcs) for (let i = 0; i < lines.length; i++) if (info.arcs[i]) lines[i] = 1;
+  const arcs = findDoorArcs(lines, plan.w, plan.h);
   const old = st();
   const ts = g.walls.map(w => w.t).sort((a, b) => a - b);
   const medT = ts[ts.length >> 1] || 6;
   const scale = initial ? Math.min(60 / plan.w, Math.max(4 / plan.w, 0.15 / medT)) : old.scale;
-  const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name });
+  const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name, arcs });
   if (!initial) {
     Object.assign(next, {
       wallHeight: old.wallHeight, wallColor: old.wallColor, ceilingColor: old.ceilingColor,
@@ -186,10 +196,16 @@ function ensureBuilt() {
   }
 }
 
+function syncUndo() {
+  const u = !store.undoStack.length, rdo = !store.redoStack.length;
+  $('undo').disabled = u;
+  $('redo').disabled = rdo;
+  document.querySelectorAll('[data-tool="undo"]').forEach(b => { b.disabled = u; b.style.opacity = u ? 0.35 : 1; });
+  document.querySelectorAll('[data-tool="redo"]').forEach(b => { b.disabled = rdo; b.style.opacity = rdo ? 0.35 : 1; });
+}
 store.on(kind => {
   viewerDirty = true;
-  $('undo').disabled = !store.undoStack.length;
-  $('redo').disabled = !store.redoStack.length;
+  syncUndo();
   scheduleAutosave();
   if (kind === 'replace') { $('pname').value = st().name; if (tab === 'plan') renderSide(); }
   if (st().walls.length > 0 && !$('welcome').hidden && !client) $('welcome').hidden = true;
@@ -368,7 +384,7 @@ function renderOpening(side, sel) {
     ${field('Ancho', numIn('ow', o.width, 0.3, 6, 0.05), 'm')}
     ${field('Alto', numIn('oh', o.height, 0.3, 3.5, 0.05), 'm')}
     ${o.type === 'window' ? field('Altura del alféizar', numIn('os', o.sill, 0, 2, 0.05), 'm') : ''}
-    ${o.type === 'door' ? `<div class="row"><input type="checkbox" id="of" ${o.flip ? 'checked' : ''}> <label for="of">Invertir apertura</label></div>` : ''}
+    ${o.type === 'door' ? `<div class="row"><input type="checkbox" id="of" ${o.flip ? 'checked' : ''}> <label for="of">Abrir hacia el otro lado</label></div><div class="row"><input type="checkbox" id="om" ${o.mirror ? 'checked' : ''}> <label for="om">Bisagra en el otro extremo</label></div>` : ''}
     <button class="btn danger" id="del">Eliminar</button></div>`;
   const upd = fn => store.change(s => { const q = s.openings.find(x => x.id === sel.id); if (q) fn(q); });
   on('ot', 'change', () => { upd(q => { q.type = $('ot').value; q.auto = false; if (q.type === 'window' && !q.sill) { q.sill = 0.9; q.height = Math.min(q.height, 1.3); } if (q.type !== 'window') q.sill = 0; }); renderSide(); });
@@ -376,6 +392,7 @@ function renderOpening(side, sel) {
   on('oh', 'change', () => upd(q => { q.height = Math.max(0.3, +$('oh').value || 2.1); }));
   on('os', 'change', () => upd(q => { q.sill = Math.max(0, +$('os').value || 0); }));
   on('of', 'change', () => upd(q => { q.flip = $('of').checked; }));
+  on('om', 'change', () => upd(q => { q.mirror = $('om').checked; }));
   on('del', 'click', () => editor.deleteSelection());
 }
 
@@ -588,11 +605,27 @@ stick.addEventListener('touchmove', e => { e.preventDefault(); moveStick(e.touch
 stick.addEventListener('touchend', endStick);
 stick.addEventListener('touchcancel', endStick);
 
+/* ============================== inicio ============================== */
+function goHome() {
+  if (client) return;
+  document.querySelectorAll('.cont').forEach(e => e.remove());
+  if (st().walls.length) {
+    const b = document.createElement('button');
+    b.className = 'btn primary big cont';
+    b.type = 'button';
+    b.textContent = 'Volver a «' + st().name + '»';
+    b.onclick = () => { $('welcome').hidden = true; };
+    $('pick').before(b);
+  }
+  $('welcome').hidden = false;
+}
+$('home').onclick = goHome;
+document.querySelector('.brand').onclick = goHome;
+
 /* ============================== arranque ============================== */
 buildTools();
 markTools();
-$('undo').disabled = true;
-$('redo').disabled = true;
+syncUndo();
 window.__p2w = { store, editor, viewer, setTab, importSource }; // para pruebas
 
 (async function boot() {
