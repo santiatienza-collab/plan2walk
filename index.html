@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
   <title>Plan2Walk</title>
   <link rel="stylesheet" href="./src/style.css" />
+  <!-- Permite ejecutar el código sin compilar (GitHub Pages desde la rama). Vite lo ignora al compilar. -->
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  } }
+  </script>
 </head>
 <body>
   <aside id="panel">
