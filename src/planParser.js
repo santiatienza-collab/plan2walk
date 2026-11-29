@@ -281,13 +281,25 @@ function removeFurniture(mask, w, h, t) {
 }
 
 /**
+ * Quita los arcos de las puertas. Lo grueso (muros) no se toca. De lo fino solo se conserva lo que
+ * forma un tramo recto largo (tabiques): la cresta de un arco apenas mide ~1 m y va curvándose,
+ * y su hoja es un tramo corto. El paso de la puerta queda libre.
+ */
+export function removeDoors(walls, w, h) {
+  const thick = open(walls, w, h, 5);
+  const L = Math.max(48, Math.round(Math.min(w, h) * 0.05));
+  const keep = straightRuns(walls, w, h, L);
+  for (let i = 0; i < walls.length; i++) if (walls[i] && !thick[i] && !keep[i]) walls[i] = 0;
+}
+
+/**
  * Obtiene las paredes del plano.
  *  color/tol: color de pared y tolerancia.
  *  thin: radio de apertura (quita líneas finas: contornos de muebles, cotas, arcos de puertas).
  *  furniture: quita piezas macizas compactas.
  *  onlyMain: descarta lo que queda fuera de la vivienda (logos, leyendas, miniaturas).
  */
-export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, furniture = false, onlyMain = false }) {
+export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, doors = true, furniture = false, onlyMain = false }) {
   const { w, h } = plan;
   let walls = maskByColor(plan, color, tol);
   if (darkThr) {
@@ -307,6 +319,7 @@ export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, dar
   // rellena huecos finos (rayado de los muros, dobles líneas) antes de quitar líneas finas
   if (close > 0) walls = erode(dilate(walls, w, h, close), w, h, close);
   if (thin > 0) walls = open(walls, w, h, thin);
+  if (doors) removeDoors(walls, w, h);
   if (furniture) {
     // rellenos grandes (suelos o habitaciones del mismo tono)
     const fills = open(walls, w, h, Math.max(3, Math.round(Math.min(w, h) * 0.02)));
@@ -336,8 +349,8 @@ function alignedWithNet(c, net, w, h, maxLen) {
 }
 
 /** Para cada píxel: ¿está en un tramo horizontal o vertical de >= 14 px? */
-export function straightRuns(mask, w, h) {
-  const ok = new Uint8Array(w * h), MIN = 14;
+export function straightRuns(mask, w, h, MIN = 14) {
+  const ok = new Uint8Array(w * h);
   for (let y = 0; y < h; y++) {
     let x = 0;
     while (x < w) {
