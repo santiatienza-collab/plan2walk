@@ -619,7 +619,6 @@ function goHome() {
   }
   $('welcome').hidden = false;
 }
-$('home').onclick = goHome;
 document.querySelector('.brand').onclick = goHome;
 
 /* ============================== arranque ============================== */

@@ -119,5 +119,4 @@ body.client .brand::after { content: ' · ' attr(data-name); font-weight: 400; c
   .pname { width: 110px; }
 }
 
-body.client #home { display: none !important; }
 #tools .tool:disabled { cursor: default; }
