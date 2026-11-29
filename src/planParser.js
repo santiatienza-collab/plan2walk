@@ -1,4 +1,4 @@
-// Convierte una imagen de plano 2D en una cuadrícula de paredes (1 = pared).
+// Convierte una imagen de plano 2D (blanco y negro o a color) en una cuadrícula de paredes (1 = pared).
 
 export function loadImage(src) {
   return new Promise((res, rej) => {
@@ -9,10 +9,10 @@ export function loadImage(src) {
   });
 }
 
-/** Reduce la imagen y devuelve niveles de gris. */
-export function toGray(img, maxDim = 900) {
+/** Reduce la imagen (máx. maxDim px) y devuelve sus píxeles RGBA sobre fondo blanco. */
+export function readImage(img, maxDim = 1400) {
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  const k = Math.min(1, maxDim / Math.max(iw, ih));
+  const k = Math.min(3, maxDim / Math.max(iw, ih));
   const w = Math.max(1, Math.round(iw * k));
   const h = Math.max(1, Math.round(ih * k));
   const c = document.createElement('canvas');
@@ -21,116 +21,54 @@ export function toGray(img, maxDim = 900) {
   ctx.fillStyle = '#fff'; // transparencia -> blanco
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
-  const d = ctx.getImageData(0, 0, w, h).data;
-  const gray = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    gray[i] = (d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114) | 0;
-  }
-  return { w, h, gray };
+  return { w, h, data: ctx.getImageData(0, 0, w, h).data };
 }
 
-/** Umbral automático de Otsu. */
-export function otsu(gray) {
-  const hist = new Array(256).fill(0);
-  for (const g of gray) hist[g]++;
-  const total = gray.length;
-  let sum = 0;
-  for (let i = 0; i < 256; i++) sum += i * hist[i];
-  let sB = 0, wB = 0, best = 0, th = 128;
-  for (let t = 0; t < 256; t++) {
-    wB += hist[t];
-    if (!wB) continue;
-    const wF = total - wB;
-    if (!wF) break;
-    sB += t * hist[t];
-    const mB = sB / wB, mF = (sum - sB) / wF;
-    const v = wB * wF * (mB - mF) ** 2;
-    if (v > best) { best = v; th = t; }
-  }
-  return th;
-}
+/* ---------- morfología rápida con imagen integral (coste O(n) por pasada) ---------- */
 
-function binarize({ w, h, gray }, threshold, invert) {
-  const walls = new Uint8Array(w * h);
-  for (let i = 0; i < walls.length; i++) {
-    const dark = gray[i] < threshold;
-    walls[i] = (invert ? !dark : dark) ? 1 : 0;
-  }
-  return walls;
-}
-
-/** Grosor típico de pared (px): moda de las longitudes de tramo >= 3 px. */
-export function estimateThickness(plan, threshold, invert) {
-  const { w, h } = plan;
-  const walls = binarize(plan, threshold, invert);
-  const hist = new Map();
-  const add = n => { if (n >= 3 && n <= 60) hist.set(n, (hist.get(n) || 0) + 1); };
+function boxSum(src, w, h, r) {
+  const W = w + 1;
+  const sat = new Int32Array(W * (h + 1));
   for (let y = 0; y < h; y++) {
-    let run = 0;
-    for (let x = 0; x <= w; x++) {
-      if (x < w && walls[y * w + x]) run++; else { add(run); run = 0; }
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += src[y * w + x];
+      sat[(y + 1) * W + x + 1] = sat[y * W + x + 1] + row;
     }
   }
-  for (let x = 0; x < w; x++) {
-    let run = 0;
-    for (let y = 0; y <= h; y++) {
-      if (y < h && walls[y * w + x]) run++; else { add(run); run = 0; }
+  const out = new Int32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      out[y * w + x] = sat[y1 * W + x1] - sat[y0 * W + x1] - sat[y1 * W + x0] + sat[y0 * W + x0];
     }
-  }
-  let best = 0, t = 4;
-  for (const [n, c] of hist) if (c > best) { best = c; t = n; }
-  return t;
-}
-
-/** Filtro de ventana cuadrada separable (min = erosión, max = dilatación). */
-function morph(src, w, h, r, takeMax) {
-  const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
-  const init = takeMax ? 0 : 1;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let v = init;
-    for (let k = -r; k <= r; k++) {
-      const xx = x + k;
-      const s = xx < 0 || xx >= w ? 0 : src[y * w + xx];
-      if (takeMax ? s > v : s < v) v = s;
-    }
-    tmp[y * w + x] = v;
-  }
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    let v = init;
-    for (let k = -r; k <= r; k++) {
-      const yy = y + k;
-      const s = yy < 0 || yy >= h ? 0 : tmp[yy * w + x];
-      if (takeMax ? s > v : s < v) v = s;
-    }
-    out[y * w + x] = v;
   }
   return out;
 }
 
-/**
- * Binariza y limpia el plano.
- *  thin: radio de apertura; quita líneas más finas que 2*thin+1 px (muebles, cotas, arcos de puertas).
- *  onlyMain: conserva solo la estructura principal (descarta elementos sueltos).
- */
-export function buildWalls(plan, { threshold, invert, minSize, thin = 0, onlyMain = false }) {
-  const { w, h } = plan;
-  let walls = binarize(plan, threshold, invert);
-  if (thin > 0) walls = morph(morph(walls, w, h, thin, false), w, h, thin, true);
-  filterComponents(walls, w, h, minSize, onlyMain);
-  return walls;
+function erode(src, w, h, r) {
+  const full = (2 * r + 1) ** 2, s = boxSum(src, w, h, r), out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = s[i] === full ? 1 : 0;
+  return out;
 }
 
-/**
- * Elimina componentes pequeños (< minSize). Con onlyMain, además descarta todo lo que
- * queda fuera del recuadro de la estructura principal (cotas, leyendas, textos exteriores).
- * Los muebles/tabiques interiores separados por puertas se conservan.
- */
-function filterComponents(walls, w, h, minSize, onlyMain) {
-  const seen = new Uint8Array(w * h);
-  const comps = [];
-  const stack = [];
-  for (let s = 0; s < walls.length; s++) {
-    if (!walls[s] || seen[s]) continue;
+function dilate(src, w, h, r) {
+  const s = boxSum(src, w, h, r), out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = s[i] > 0 ? 1 : 0;
+  return out;
+}
+
+/** Apertura: elimina lo más fino que (2r+1) px. */
+export function open(src, w, h, r) {
+  return dilate(erode(src, w, h, r), w, h, r);
+}
+
+/** Componentes conexos (8 vecinos) de una máscara. */
+function components(mask, w, h) {
+  const seen = new Uint8Array(w * h), comps = [], stack = [];
+  for (let s = 0; s < mask.length; s++) {
+    if (!mask[s] || seen[s]) continue;
     const cells = [];
     let x0 = w, x1 = 0, y0 = h, y1 = 0;
     stack.push(s); seen[s] = 1;
@@ -138,31 +76,269 @@ function filterComponents(walls, w, h, minSize, onlyMain) {
       const p = stack.pop();
       cells.push(p);
       const x = p % w, y = (p / w) | 0;
-      if (x < x0) x0 = x; if (x > x1) x1 = x;
-      if (y < y0) y0 = y; if (y > y1) y1 = y;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         const q = ny * w + nx;
-        if (walls[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
+        if (mask[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
       }
     }
     comps.push({ cells, x0, x1, y0, y1 });
   }
+  return comps;
+}
+
+/* ---------- detección del color de las paredes ---------- */
+
+const dist2 = (r, g, b, c) => (r - c[0]) ** 2 + (g - c[1]) ** 2 + (b - c[2]) ** 2;
+
+/** Distancia entre colores: diferencia de luminosidad + 2x diferencia de tono/saturación. */
+function colorDist(r, g, b, c) {
+  const l = 0.299 * r + 0.587 * g + 0.114 * b, lc = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+  const dr = (r - l) - (c[0] - lc), dg = (g - l) - (c[1] - lc), db = (b - l) - (c[2] - lc);
+  return Math.sqrt((l - lc) ** 2 + 4 * (dr * dr + dg * dg + db * db));
+}
+
+/**
+ * Busca los colores planos más frecuentes del plano y elige el de las paredes:
+ * el que forma la estructura fina y conectada más grande (sin contar líneas de 1-2 px
+ * ni rellenos enormes como suelos).
+ * Devuelve { color:[r,g,b], tol }.
+ */
+export function detectWall(plan) {
+  const { w, h, data } = plan, n = w * h;
+
+  // 1) colores dominantes (histograma de 4 bits por canal)
+  const cnt = new Float64Array(4096), sr = new Float64Array(4096), sg = new Float64Array(4096), sb = new Float64Array(4096);
+  for (let i = 0; i < n; i++) {
+    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+    const k = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+    cnt[k]++; sr[k] += r; sg[k] += g; sb[k] += b;
+  }
+  const bins = [...cnt.keys()].filter(k => cnt[k] > n * 0.0008).sort((a, b) => cnt[b] - cnt[a]);
+  let centers = [];
+  for (const k of bins) {
+    const c = [sr[k] / cnt[k], sg[k] / cnt[k], sb[k] / cnt[k]];
+    if (centers.every(o => dist2(c[0], c[1], c[2], o) > 40 * 40)) centers.push(c);
+    if (centers.length >= 12) break;
+  }
+  if (!centers.length) return { color: [0, 0, 0], tol: 60 };
+
+  // 2) asignar y refinar (k-means)
+  const labels = new Uint8Array(n);
+  for (let it = 0; it < 3; it++) {
+    const acc = centers.map(() => [0, 0, 0, 0]);
+    for (let i = 0; i < n; i++) {
+      const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
+      let best = 0, bd = Infinity;
+      for (let c = 0; c < centers.length; c++) {
+        const d = dist2(r, g, b, centers[c]);
+        if (d < bd) { bd = d; best = c; }
+      }
+      labels[i] = best;
+      const a = acc[best]; a[0] += r; a[1] += g; a[2] += b; a[3]++;
+    }
+    centers = centers.map((c, j) => (acc[j][3] ? [acc[j][0] / acc[j][3], acc[j][1] / acc[j][3], acc[j][2] / acc[j][3]] : c));
+  }
+
+  // 3) puntuar cada color
+  const bigR = Math.max(3, Math.round(Math.min(w, h) * 0.02));
+  // el color más frecuente es el fondo del plano: nunca son las paredes
+  const total = new Float64Array(centers.length);
+  for (let i = 0; i < n; i++) total[labels[i]]++;
+  const bg = total.indexOf(Math.max(...total));
+  let bestScore = -1, bestIdx = bg === 0 ? 1 : 0, fallback = -1, fbIdx = bestIdx, fills = 0;
+  centers.forEach((c, j) => {
+    if (j === bg) return;
+    const mask = new Uint8Array(n);
+    let count = 0;
+    for (let i = 0; i < n; i++) if (labels[i] === j) { mask[i] = 1; count++; }
+    if (count < n * 0.002) return;
+    const big = open(mask, w, h, bigR);
+    let bigCount = 0;
+    for (let i = 0; i < n; i++) bigCount += big[i];
+    if (bigCount > count * 0.2) { if (bigCount > n * 0.015) fills++; return; } // relleno de estancias o suelos, no paredes
+    // a) estructura >= 3 px que no sea un relleno enorme
+    const thick = open(mask, w, h, 1);
+    for (let i = 0; i < n; i++) if (big[i]) thick[i] = 0;
+    let score = 0;
+    for (const comp of components(thick, w, h)) score = Math.max(score, comp.cells.length);
+    if (score > bestScore) { bestScore = score; bestIdx = j; }
+    // b) alternativa para planos de líneas muy finas: prioriza el color oscuro
+    let fine = 0;
+    for (let i = 0; i < n; i++) if (mask[i] && !big[i]) fine++;
+    const luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    const fs = fine * (1 + (1 - luma / 255));
+    if (fs > fallback) { fallback = fs; fbIdx = j; }
+  });
+  const idx = bestScore >= n * 0.0015 ? bestIdx : fbIdx;
+  const color = centers[idx].map(Math.round);
+
+  // tolerancia: la mitad de la distancia entre el color de pared y el del fondo
+  const bgc = centers[bg];
+  const tol = Math.max(20, Math.min(90, Math.round(colorDist(bgc[0], bgc[1], bgc[2], color) * 0.35)));
+  // fills: nº de colores de relleno de estancias (plano comercial a color, con muebles dibujados)
+  return { color, tol, fills };
+}
+
+/** Máscara de los píxeles cuyo color está a menos de tol del color de pared. */
+export function maskByColor(plan, color, tol) {
+  const { w, h, data } = plan, mask = new Uint8Array(w * h);
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = colorDist(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], color) <= tol ? 1 : 0;
+  }
+  return mask;
+}
+
+/**
+ * Grosor típico de pared (px) por granulometría: se abre la máscara con ventanas cada vez
+ * mayores y se busca dónde desaparece más área tras las líneas finas. Ahí están las paredes.
+ */
+export function estimateThickness(mask, w, h) {
+  const sum = m => { let n = 0; for (let i = 0; i < m.length; i++) n += m[i]; return n; };
+  // sin rellenos grandes (suelos, habitaciones grises) que falsearían la medida
+  const big = open(mask, w, h, Math.max(3, Math.round(Math.min(w, h) * 0.02)));
+  mask = mask.map((v, i) => (big[i] ? 0 : v));
+  const A = [sum(mask)];
+  for (let r = 1; r <= 12; r++) {
+    A[r] = sum(open(mask, w, h, r));
+    if (A[r] < A[0] * 0.01) break;
+  }
+  let best = 0, bi = 0;
+  for (let r = 2; r < A.length; r++) {
+    const drop = A[r - 1] - A[r];
+    if (drop > best) { best = drop; bi = r; }
+  }
+  if (!bi || best < (A[1] || 1) * 0.04) return 3; // sin grosor claro: líneas finas
+  return 2 * bi - 1;
+}
+
+/**
+ * Radio de limpieza de líneas finas. Los planos comerciales (varios colores de relleno) dibujan
+ * los muebles con línea fina y necesitan más limpieza; los técnicos tienen tabiques finos que
+ * hay que conservar.
+ */
+export const chooseThin = fills => (fills >= 3 ? 2 : 1);
+
+/** Quita piezas macizas y compactas (muebles, sanitarios) que no sean paredes largas. */
+function removeFurniture(mask, w, h, t) {
+  const r = Math.max(2, Math.ceil((1.8 * t - 1) / 2));
+  const blobs = open(mask, w, h, r);
+  let x0 = w, x1 = 0, y0 = h, y1 = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i]) continue;
+    const x = i % w, y = (i / w) | 0;
+    if (x < x0) x0 = x;
+    if (x > x1) x1 = x;
+    if (y < y0) y0 = y;
+    if (y > y1) y1 = y;
+  }
+  const extent = Math.max(x1 - x0, y1 - y0, 1);
+  for (const c of components(blobs, w, h)) {
+    const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
+    const compact = Math.max(bw, bh) < extent * 0.3;
+    const squarish = Math.max(bw, bh) / Math.min(bw, bh) <= 2.6; // los tramos de pared son alargados
+    if (compact && squarish) for (const p of c.cells) mask[p] = 0;
+  }
+}
+
+/**
+ * Obtiene las paredes del plano.
+ *  color/tol: color de pared y tolerancia.
+ *  thin: radio de apertura (quita líneas finas: contornos de muebles, cotas, arcos de puertas).
+ *  furniture: quita piezas macizas compactas.
+ *  onlyMain: descarta lo que queda fuera de la vivienda (logos, leyendas, miniaturas).
+ */
+export function buildWalls(plan, { color, tol, minSize, thin = 0, thickness = 4, furniture = false, onlyMain = false }) {
+  const { w, h } = plan;
+  let walls = maskByColor(plan, color, tol);
+  if (thin > 0) walls = open(walls, w, h, thin);
+  if (furniture) {
+    // rellenos grandes (suelos o habitaciones del mismo tono)
+    const fills = open(walls, w, h, Math.max(3, Math.round(Math.min(w, h) * 0.02)));
+    for (let i = 0; i < walls.length; i++) if (fills[i]) walls[i] = 0;
+    removeFurniture(walls, w, h, thickness);
+    if (thin > 0) walls = open(walls, w, h, thin);
+  }
+  filterComponents(walls, w, h, minSize, onlyMain);
+  return walls;
+}
+
+/** Para cada píxel: ¿está en un tramo horizontal o vertical de >= 14 px? */
+export function straightRuns(mask, w, h) {
+  const ok = new Uint8Array(w * h), MIN = 14;
+  for (let y = 0; y < h; y++) {
+    let x = 0;
+    while (x < w) {
+      if (!mask[y * w + x]) { x++; continue; }
+      let e = x;
+      while (e < w && mask[y * w + e]) e++;
+      if (e - x >= MIN) for (let k = x; k < e; k++) ok[y * w + k] = 1;
+      x = e;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let y = 0;
+    while (y < h) {
+      if (!mask[y * w + x]) { y++; continue; }
+      let e = y;
+      while (e < h && mask[e * w + x]) e++;
+      if (e - y >= MIN) for (let k = y; k < e; k++) ok[k * w + x] = 1;
+      y = e;
+    }
+  }
+  return ok;
+}
+
+/** Fracción de la pieza formada por tramos rectos. Paredes ~1; coches y letras < 0.5. */
+function orthogonality(c, ok) {
+  let n = 0;
+  for (const p of c.cells) n += ok[p];
+  return n / c.cells.length;
+}
+
+/** Grosor medio de una pieza = 2 * área / perímetro. Los contornos de coches o letras son < 3 px. */
+function meanThickness(c, walls, w, h) {
+  let per = 0;
+  for (const p of c.cells) {
+    const x = p % w, y = (p / w) | 0;
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || !walls[p - 1] || !walls[p + 1] || !walls[p - w] || !walls[p + w]) per++;
+  }
+  return per ? (2 * c.cells.length) / per : 0;
+}
+
+/**
+ * Elimina componentes pequeños (< minSize). Con onlyMain, además descarta todo lo que
+ * queda fuera del recuadro de la estructura principal. Los tabiques interiores separados
+ * por puertas se conservan.
+ */
+function filterComponents(walls, w, h, minSize, onlyMain) {
+  const comps = components(walls, w, h);
   if (!comps.length) return;
   const largest = comps.reduce((m, c) => Math.max(m, c.cells.length), 0);
-  // recuadro conjunto de las piezas grandes (el perímetro puede estar partido por puertas/ventanas)
   const main = { x0: w, x1: 0, y0: h, y1: 0 };
   for (const c of comps) {
-    if (c.cells.length < largest * 0.1) continue;
+    if (c.cells.length < largest * 0.25) continue; // solo la estructura grande define la vivienda
     main.x0 = Math.min(main.x0, c.x0); main.x1 = Math.max(main.x1, c.x1);
     main.y0 = Math.min(main.y0, c.y0); main.y1 = Math.max(main.y1, c.y1);
   }
-  const limit = Math.max(minSize, onlyMain ? largest * 0.003 : 0);
+  const limit = Math.max(minSize, onlyMain ? largest * 0.012 : 0);
+  const runs = onlyMain ? straightRuns(walls, w, h) : null;
   for (const c of comps) {
     const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
+    // piezas sueltas curvas (coches, motos, letras): las paredes son rectas y siguen los ejes
+    if (onlyMain && c.cells.length < largest * 0.25 && orthogonality(c, runs) < 0.5) {
+      for (const p of c.cells) walls[p] = 0;
+      continue;
+    }
     const outside = onlyMain && (cx < main.x0 || cx > main.x1 || cy < main.y0 || cy > main.y1);
-    if (outside || c.cells.length < limit) for (const p of c.cells) walls[p] = 0;
+    if (outside || c.cells.length < limit || (onlyMain && meanThickness(c, walls, w, h) < 3)) {
+      for (const p of c.cells) walls[p] = 0;
+    }
   }
 }
 
@@ -221,13 +397,20 @@ export function findStart(walls, w, h) {
   return { x: bx + 0.5, y: by + 0.5 };
 }
 
-/** Plano de ejemplo dibujado en un canvas. */
-export function samplePlan() {
+/** Planos de ejemplo dibujados en un canvas (en blanco y negro o a color). */
+export function samplePlan(colored = false) {
   const c = document.createElement('canvas');
   c.width = 800; c.height = 560;
   const g = c.getContext('2d');
   g.fillStyle = '#fff'; g.fillRect(0, 0, 800, 560);
-  g.strokeStyle = '#111'; g.lineWidth = 10; g.lineCap = 'square';
+  const wall = colored ? '#4a4f57' : '#111';
+  if (colored) {
+    // suelos de colores por estancia
+    const fill = (col, x, y, w, h) => { g.fillStyle = col; g.fillRect(x, y, w, h); };
+    fill('#d9ead3', 55, 55, 340, 240); fill('#fce5cd', 55, 305, 340, 200);
+    fill('#cfe2f3', 405, 55, 340, 270); fill('#fff2cc', 405, 335, 170, 170); fill('#ead1dc', 585, 335, 160, 170);
+  }
+  g.strokeStyle = wall; g.lineWidth = 10; g.lineCap = 'square';
   const L = (a, b, c2, d) => { g.beginPath(); g.moveTo(a, b); g.lineTo(c2, d); g.stroke(); };
   g.strokeRect(50, 50, 700, 460);
   L(400, 50, 400, 200); L(400, 280, 400, 510);
@@ -236,12 +419,17 @@ export function samplePlan() {
   L(580, 330, 580, 510);
   g.fillStyle = '#fff'; g.fillRect(200, 44, 90, 12); g.fillRect(560, 504, 80, 12);
   // ruido: muebles, cotas, puertas y elementos sueltos
-  g.lineWidth = 2;
+  g.lineWidth = 2; g.strokeStyle = colored ? '#666' : '#111';
   g.strokeRect(90, 330, 120, 60); g.strokeRect(100, 440, 90, 40);
   g.strokeRect(440, 90, 100, 70); g.strokeRect(620, 360, 90, 50);
   g.beginPath(); g.arc(230, 300, 60, 0, Math.PI / 2); g.stroke();
   L(50, 20, 750, 20); L(50, 14, 50, 26); L(750, 14, 750, 26);
   g.strokeRect(770, 200, 20, 20); g.strokeRect(10, 530, 30, 20);
+  if (colored) {
+    // muebles macizos de colores y uno pegado a la pared
+    g.fillStyle = '#8b5e3c'; g.fillRect(100, 340, 110, 50); g.fillRect(430, 100, 110, 60);
+    g.fillStyle = '#6c8ebf'; g.fillRect(612, 345, 90, 50); g.fillRect(60, 60, 80, 60);
+  }
   g.font = '16px sans-serif'; g.fillStyle = '#333';
   g.fillText('Salón', 160, 180); g.fillText('Cocina', 160, 420); g.fillText('Dormitorio', 520, 190);
   return c;
