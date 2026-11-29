@@ -14,5 +14,5 @@
 .cxx
 local.properties
 
-web/node_modules/
-web/dist/
+node_modules/
+dist/
