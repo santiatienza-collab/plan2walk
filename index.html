@@ -10,9 +10,9 @@
   <aside id="panel">
     <h1>Plan2Walk</h1>
     <p class="hint">Sube un plano 2D (PNG/JPG/WebP) y recórrelo en 3D.</p>
-    <label class="btn primary">Adjuntar plano
-      <input id="file" type="file" accept="image/*" hidden />
-    </label>
+    <button id="pick" class="btn primary" type="button">Adjuntar plano</button>
+    <input id="file" type="file" accept="image/*,.png,.jpg,.jpeg,.webp,.bmp,.gif" style="display:none" />
+    <p id="status" class="hint" role="status"></p>
     <button id="sample" class="btn">Usar plano de ejemplo</button>
 
     <div id="controls" hidden>

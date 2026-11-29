@@ -25,9 +25,18 @@ function rebuild() {
 }
 const schedule = () => { clearTimeout(timer); timer = setTimeout(rebuild, 120); };
 
+const status = msg => { $('status').textContent = msg || ''; };
+
 async function loadSource(src) {
-  const img = src instanceof HTMLCanvasElement ? src : await loadImage(src);
-  gray = toGray(img);
+  try {
+    const img = src instanceof HTMLCanvasElement ? src : await loadImage(src);
+    gray = toGray(img);
+  } catch (err) {
+    console.error(err);
+    status('No se pudo leer la imagen. Usa PNG, JPG o WebP.');
+    return;
+  }
+  status('');
   $('th').value = otsu(gray.gray);
   $('controls').hidden = false;
   viewer.reset();
@@ -49,9 +58,19 @@ function setMode(m, at) {
 }
 
 for (const id of ['th', 'invert', 'min', 'meters', 'wh', 'ceiling']) $(id).addEventListener('input', schedule);
+$('pick').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', e => {
   const f = e.target.files[0];
-  if (f) loadSource(URL.createObjectURL(f));
+  e.target.value = ''; // permite volver a elegir el mismo archivo
+  if (!f) return;
+  status('Cargando ' + f.name + '…');
+  loadSource(URL.createObjectURL(f));
+});
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (f) { status('Cargando ' + f.name + '…'); loadSource(URL.createObjectURL(f)); }
 });
 $('sample').addEventListener('click', () => loadSource(samplePlan()));
 $('m-orbit').addEventListener('click', () => setMode('orbit'));
