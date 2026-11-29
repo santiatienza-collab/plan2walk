@@ -21,7 +21,7 @@ export function readImage(img, maxDim = 1400) {
   ctx.fillStyle = '#fff'; // transparencia -> blanco
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
-  return { w, h, data: ctx.getImageData(0, 0, w, h).data };
+  return { w, h, data: ctx.getImageData(0, 0, w, h).data, canvas: c };
 }
 
 /* ---------- morfología rápida con imagen integral (coste O(n) por pasada) ---------- */

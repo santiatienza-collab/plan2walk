@@ -1,0 +1,300 @@
+// Modelo del proyecto: muros, aperturas, estancias y mobiliario. Todo en píxeles del plano
+// (así sigue pegado a la imagen); `scale` convierte a metros.
+
+export const FLOORS = {
+  parquet: 'Parquet de madera', tile: 'Baldosa gris', marble: 'Mármol claro', carpet: 'Moqueta',
+  concrete: 'Hormigón pulido', wood_dark: 'Madera oscura', ceramic: 'Cerámica beige',
+};
+export const WALL_COLORS = ['#ece7de', '#ffffff', '#d9d4c7', '#c9d6df', '#d8e3d0', '#e8d5d0', '#bfc5c9', '#8b8f94'];
+
+export function newState() {
+  return {
+    v: 1, name: 'Mi proyecto', scale: 0.012, imgW: 0, imgH: 0, wallHeight: 2.6,
+    wallColor: '#ece7de', ceilingColor: '#ffffff', floorDefault: 'parquet',
+    vertices: {}, walls: [], openings: [], rooms: [], furniture: [], nextId: 1,
+  };
+}
+
+export const uid = st => st.nextId++;
+
+/* ---------------- almacén con deshacer/rehacer ---------------- */
+export class Store {
+  constructor() {
+    this.state = newState();
+    this.undoStack = [];
+    this.redoStack = [];
+    this.listeners = new Set();
+    this.image = null; // imagen de fondo (no entra en el historial)
+  }
+  on(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  emit(kind = 'change') { for (const fn of this.listeners) fn(kind); }
+  checkpoint() {
+    this.undoStack.push(JSON.stringify(this.state));
+    if (this.undoStack.length > 120) this.undoStack.shift();
+    this.redoStack.length = 0;
+  }
+  /** Cambio con punto de deshacer. */
+  change(fn) { this.checkpoint(); fn(this.state); this.emit(); }
+  /** Cambio sin punto de deshacer (arrastres: se hace checkpoint al empezar). */
+  mutate(fn) { fn(this.state); this.emit(); }
+  undo() {
+    if (!this.undoStack.length) return;
+    this.redoStack.push(JSON.stringify(this.state));
+    this.state = JSON.parse(this.undoStack.pop());
+    this.emit('replace');
+  }
+  redo() {
+    if (!this.redoStack.length) return;
+    this.undoStack.push(JSON.stringify(this.state));
+    this.state = JSON.parse(this.redoStack.pop());
+    this.emit('replace');
+  }
+  load(state) {
+    this.state = Object.assign(newState(), state);
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this.emit('replace');
+  }
+}
+
+/* ---------------- geometría ---------------- */
+export function wallGeom(st, wl) {
+  const A = st.vertices[wl.a], B = st.vertices[wl.b];
+  const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1e-6;
+  return { ax: A.x, ay: A.y, bx: B.x, by: B.y, len, ux: dx / len, uy: dy / len, nx: -dy / len, ny: dx / len, t: wl.t };
+}
+
+export const vertexDegree = (st, id) => st.walls.reduce((n, w) => n + (w.a === id) + (w.b === id), 0);
+
+/** Distancia de un punto a un muro y su proyección (0..1). */
+export function pointToWall(st, wl, px, py) {
+  const g = wallGeom(st, wl);
+  let s = ((px - g.ax) * g.ux + (py - g.ay) * g.uy) / g.len;
+  const sc = Math.max(0, Math.min(1, s));
+  const cx = g.ax + g.ux * g.len * sc, cy = g.ay + g.uy * g.len * sc;
+  return { dist: Math.hypot(px - cx, py - cy), s, cx, cy };
+}
+
+export function addVertex(st, x, y) {
+  const id = uid(st);
+  st.vertices[id] = { x, y };
+  return id;
+}
+
+export function addWall(st, a, b, t) {
+  if (a === b) return null;
+  if (st.walls.some(w => (w.a === a && w.b === b) || (w.a === b && w.b === a))) return null;
+  const w = { id: uid(st), a, b, t: t || defaultThickness(st) };
+  st.walls.push(w);
+  return w;
+}
+
+export function defaultThickness(st) {
+  const ts = st.walls.map(w => w.t).sort((a, b) => a - b);
+  return ts.length ? ts[ts.length >> 1] : 0.15 / st.scale;
+}
+
+/** Parte un muro en dos por el punto s (0..1); las aperturas se reparten. */
+export function splitWall(st, wl, s, x, y) {
+  const id = addVertex(st, x, y);
+  const w2 = { id: uid(st), a: id, b: wl.b, t: wl.t, color: wl.color };
+  wl.b = id;
+  st.walls.push(w2);
+  for (const o of st.openings) {
+    if (o.wall !== wl.id) continue;
+    if (o.pos > s) { o.wall = w2.id; o.pos = (o.pos - s) / (1 - s); } else o.pos = o.pos / s;
+  }
+  return id;
+}
+
+export function removeWall(st, wallId) {
+  st.walls = st.walls.filter(w => w.id !== wallId);
+  st.openings = st.openings.filter(o => o.wall !== wallId);
+  pruneVertices(st);
+}
+
+export function pruneVertices(st) {
+  const used = new Set();
+  for (const w of st.walls) { used.add(w.a); used.add(w.b); }
+  for (const id of Object.keys(st.vertices)) if (!used.has(+id)) delete st.vertices[id];
+}
+
+/* ---------------- rasterizado y estancias ---------------- */
+export function bounds(st, pad = 30) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const v of Object.values(st.vertices)) {
+    x0 = Math.min(x0, v.x); y0 = Math.min(y0, v.y); x1 = Math.max(x1, v.x); y1 = Math.max(y1, v.y);
+  }
+  if (!isFinite(x0)) { x0 = 0; y0 = 0; x1 = st.imgW || 100; y1 = st.imgH || 100; }
+  return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+}
+
+/**
+ * Rasteriza los muros. openThrough: las puertas se dejan libres (colisiones del recorrido).
+ * Devuelve { grid, gw, gh, cell, x0, y0 } con cell en píxeles de plano.
+ */
+export function rasterize(st, { cell, openThrough = false } = {}) {
+  const b = bounds(st);
+  cell = cell || Math.max(1, Math.round(0.05 / st.scale));
+  const gw = Math.ceil((b.x1 - b.x0) / cell), gh = Math.ceil((b.y1 - b.y0) / cell);
+  const grid = new Uint8Array(gw * gh);
+  for (const wl of st.walls) {
+    const g = wallGeom(st, wl), r = wl.t / 2 + cell * 0.3;
+    const minX = Math.min(g.ax, g.bx) - r, maxX = Math.max(g.ax, g.bx) + r;
+    const minY = Math.min(g.ay, g.by) - r, maxY = Math.max(g.ay, g.by) + r;
+    const i0 = Math.max(0, Math.floor((minX - b.x0) / cell)), i1 = Math.min(gw - 1, Math.floor((maxX - b.x0) / cell));
+    const j0 = Math.max(0, Math.floor((minY - b.y0) / cell)), j1 = Math.min(gh - 1, Math.floor((maxY - b.y0) / cell));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const px = b.x0 + (i + 0.5) * cell, py = b.y0 + (j + 0.5) * cell;
+      const s = Math.max(0, Math.min(g.len, (px - g.ax) * g.ux + (py - g.ay) * g.uy));
+      if (Math.hypot(px - (g.ax + g.ux * s), py - (g.ay + g.uy * s)) <= r) grid[j * gw + i] = 1;
+    }
+  }
+  if (openThrough) {
+    for (const o of st.openings) {
+      if (o.type === 'window') continue;
+      const wl = st.walls.find(w => w.id === o.wall);
+      if (!wl) continue;
+      const g = wallGeom(st, wl), half = o.width / st.scale / 2, cx = g.ax + g.ux * g.len * o.pos, cy = g.ay + g.uy * g.len * o.pos;
+      const r = half + wl.t;
+      const i0 = Math.max(0, Math.floor((cx - r - b.x0) / cell)), i1 = Math.min(gw - 1, Math.floor((cx + r - b.x0) / cell));
+      const j0 = Math.max(0, Math.floor((cy - r - b.y0) / cell)), j1 = Math.min(gh - 1, Math.floor((cy + r - b.y0) / cell));
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        const px = b.x0 + (i + 0.5) * cell - cx, py = b.y0 + (j + 0.5) * cell - cy;
+        const along = Math.abs(px * g.ux + py * g.uy), across = Math.abs(px * g.nx + py * g.ny);
+        if (along <= half && across <= wl.t / 2 + cell) grid[j * gw + i] = 0;
+      }
+    }
+  }
+  return { grid, gw, gh, cell, x0: b.x0, y0: b.y0 };
+}
+
+/** Detecta las estancias cerradas. Devuelve { rooms, labels, ras }. */
+export function detectRooms(st) {
+  const ras = rasterize(st);
+  const { grid, gw, gh } = ras;
+  const labels = new Int32Array(gw * gh).fill(-1);
+  const rooms = [];
+  const stack = [];
+  const m2 = (ras.cell * st.scale) ** 2;
+  for (let s = 0; s < grid.length; s++) {
+    if (grid[s] || labels[s] !== -1) continue;
+    const id = rooms.length;
+    let n = 0, sx = 0, sy = 0, touches = false;
+    stack.push(s);
+    labels[s] = id;
+    while (stack.length) {
+      const p = stack.pop();
+      n++;
+      const i = p % gw, j = (p / gw) | 0;
+      sx += i; sy += j;
+      if (i === 0 || j === 0 || i === gw - 1 || j === gh - 1) touches = true;
+      if (i > 0 && !grid[p - 1] && labels[p - 1] === -1) { labels[p - 1] = id; stack.push(p - 1); }
+      if (i < gw - 1 && !grid[p + 1] && labels[p + 1] === -1) { labels[p + 1] = id; stack.push(p + 1); }
+      if (j > 0 && !grid[p - gw] && labels[p - gw] === -1) { labels[p - gw] = id; stack.push(p - gw); }
+      if (j < gh - 1 && !grid[p + gw] && labels[p + gw] === -1) { labels[p + gw] = id; stack.push(p + gw); }
+    }
+    let ci = Math.round(sx / n), cj = Math.round(sy / n);
+    if (labels[cj * gw + ci] !== id) {
+      // el centroide cae fuera (forma en L): usar la celda del grupo más cercana al centroide
+      let best = Infinity;
+      for (let q = 0; q < labels.length; q++) {
+        if (labels[q] !== id) continue;
+        const d = ((q % gw) - ci) ** 2 + (((q / gw) | 0) - cj) ** 2;
+        if (d < best) { best = d; ci = q % gw; cj = (q / gw) | 0; }
+      }
+    }
+    rooms.push({
+      id, cells: n, area: n * m2, exterior: touches,
+      x: ras.x0 + (ci + 0.5) * ras.cell, y: ras.y0 + (cj + 0.5) * ras.cell,
+    });
+  }
+  // asociar nombre y suelo guardados (por punto semilla)
+  const info = new Map();
+  for (const r of st.rooms) {
+    const i = Math.floor((r.x - ras.x0) / ras.cell), j = Math.floor((r.y - ras.y0) / ras.cell);
+    if (i < 0 || j < 0 || i >= gw || j >= gh) continue;
+    const lab = labels[j * gw + i];
+    if (lab >= 0 && !info.has(lab)) info.set(lab, r);
+  }
+  let n = 0;
+  for (const r of rooms) {
+    r.valid = !r.exterior && r.area >= 0.8;
+    const saved = info.get(r.id);
+    r.saved = saved || null;
+    if (r.valid) { n++; r.name = saved ? saved.name : 'Estancia ' + n; r.floor = saved ? saved.floor : st.floorDefault; }
+  }
+  return { rooms, labels, ras };
+}
+
+/** Guarda nombre/suelo de una estancia detectada en el proyecto. */
+export function setRoomInfo(st, room, patch) {
+  let r = room.saved && st.rooms.find(q => q.id === room.saved.id);
+  if (!r) {
+    r = { id: uid(st), name: room.name, x: room.x, y: room.y, floor: room.floor };
+    st.rooms.push(r);
+  }
+  Object.assign(r, patch);
+}
+
+/* ---------------- puertas automáticas ---------------- */
+/**
+ * Une con una puerta los extremos de muros alineados que dejan un hueco de paso. Un extremo cuenta aunque
+ * el vértice esté unido a otros muros, siempre que ninguno de ellos continúe la misma línea.
+ */
+export function autoOpenings(st) {
+  const ends = [];
+  for (const w of st.walls) {
+    for (const [e, o] of [[w.a, w.b], [w.b, w.a]]) {
+      const E = st.vertices[e], O = st.vertices[o], L = Math.hypot(E.x - O.x, E.y - O.y) || 1;
+      ends.push({ id: e, x: E.x, y: E.y, dx: (E.x - O.x) / L, dy: (E.y - O.y) / L, t: w.t, wall: w.id });
+    }
+  }
+  const cos15 = Math.cos((15 * Math.PI) / 180);
+  const open = ends.filter(en => !ends.some(o2 => o2 !== en && o2.id === en.id && o2.wall !== en.wall
+    && -(o2.dx * en.dx + o2.dy * en.dy) > cos15)); // otro muro continúa la línea: no hay hueco
+  const minGap = 0.55 / st.scale, maxGap = 1.45 / st.scale, cos = Math.cos((11 * Math.PI) / 180);
+  const pairs = [];
+  for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) {
+    const a = open[i], b = open[j];
+    if (a.wall === b.wall || a.id === b.id) continue;
+    const gx = b.x - a.x, gy = b.y - a.y, d = Math.hypot(gx, gy);
+    if (d < minGap || d > maxGap) continue;
+    if (a.dx * gx / d + a.dy * gy / d < cos || -b.dx * gx / d - b.dy * gy / d < cos) continue;
+    if (Math.abs(a.dx * gy - a.dy * gx) > 0.6 * Math.max(a.t, b.t) + 3) continue;
+    pairs.push({ a, b, d });
+  }
+  pairs.sort((p, q) => p.d - q.d);
+  const used = new Set();
+  let n = 0;
+  for (const p of pairs) {
+    const ka = p.a.id + ':' + p.a.wall, kb = p.b.id + ':' + p.b.wall;
+    if (used.has(ka) || used.has(kb)) continue;
+    used.add(ka); used.add(kb);
+    const w = addWall(st, p.a.id, p.b.id, (p.a.t + p.b.t) / 2);
+    if (!w) continue;
+    const wm = p.d * st.scale; // un hueco ancho es un paso, no una puerta con hoja
+    st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: wm, type: wm > 1.15 ? 'open' : 'door', sill: 0, height: 2.1, auto: true });
+    n++;
+  }
+  return n;
+}
+
+/** Crea el proyecto a partir de muros vectorizados. */
+export function fromVector(g, { scale, imgW, imgH, name }) {
+  const st = newState();
+  st.scale = scale; st.imgW = imgW; st.imgH = imgH;
+  if (name) st.name = name;
+  const map = new Map();
+  g.vertices.forEach((v, i) => { map.set(i, addVertex(st, v.x, v.y)); });
+  for (const w of g.walls) addWall(st, map.get(w.a), map.get(w.b), w.t);
+  autoOpenings(st);
+  return st;
+}
+
+/** Cambia la escala. Las aperturas generadas automáticamente conservan su proporción. */
+export function setScale(st, newScale) {
+  const k = newScale / st.scale;
+  for (const o of st.openings) if (o.auto) o.width *= k;
+  st.scale = newScale;
+}
