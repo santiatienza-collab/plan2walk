@@ -50,28 +50,96 @@ export function otsu(gray) {
   return th;
 }
 
-/** Binariza y elimina componentes pequeños (texto, cotas, muebles sueltos). */
-export function buildWalls({ w, h, gray }, { threshold, invert, minSize }) {
+function binarize({ w, h, gray }, threshold, invert) {
   const walls = new Uint8Array(w * h);
   for (let i = 0; i < walls.length; i++) {
     const dark = gray[i] < threshold;
     walls[i] = (invert ? !dark : dark) ? 1 : 0;
   }
-  if (minSize > 0) removeSmall(walls, w, h, minSize);
   return walls;
 }
 
-function removeSmall(walls, w, h, minSize) {
+/** Grosor típico de pared (px): moda de las longitudes de tramo >= 3 px. */
+export function estimateThickness(plan, threshold, invert) {
+  const { w, h } = plan;
+  const walls = binarize(plan, threshold, invert);
+  const hist = new Map();
+  const add = n => { if (n >= 3 && n <= 60) hist.set(n, (hist.get(n) || 0) + 1); };
+  for (let y = 0; y < h; y++) {
+    let run = 0;
+    for (let x = 0; x <= w; x++) {
+      if (x < w && walls[y * w + x]) run++; else { add(run); run = 0; }
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let run = 0;
+    for (let y = 0; y <= h; y++) {
+      if (y < h && walls[y * w + x]) run++; else { add(run); run = 0; }
+    }
+  }
+  let best = 0, t = 4;
+  for (const [n, c] of hist) if (c > best) { best = c; t = n; }
+  return t;
+}
+
+/** Filtro de ventana cuadrada separable (min = erosión, max = dilatación). */
+function morph(src, w, h, r, takeMax) {
+  const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+  const init = takeMax ? 0 : 1;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = init;
+    for (let k = -r; k <= r; k++) {
+      const xx = x + k;
+      const s = xx < 0 || xx >= w ? 0 : src[y * w + xx];
+      if (takeMax ? s > v : s < v) v = s;
+    }
+    tmp[y * w + x] = v;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let v = init;
+    for (let k = -r; k <= r; k++) {
+      const yy = y + k;
+      const s = yy < 0 || yy >= h ? 0 : tmp[yy * w + x];
+      if (takeMax ? s > v : s < v) v = s;
+    }
+    out[y * w + x] = v;
+  }
+  return out;
+}
+
+/**
+ * Binariza y limpia el plano.
+ *  thin: radio de apertura; quita líneas más finas que 2*thin+1 px (muebles, cotas, arcos de puertas).
+ *  onlyMain: conserva solo la estructura principal (descarta elementos sueltos).
+ */
+export function buildWalls(plan, { threshold, invert, minSize, thin = 0, onlyMain = false }) {
+  const { w, h } = plan;
+  let walls = binarize(plan, threshold, invert);
+  if (thin > 0) walls = morph(morph(walls, w, h, thin, false), w, h, thin, true);
+  filterComponents(walls, w, h, minSize, onlyMain);
+  return walls;
+}
+
+/**
+ * Elimina componentes pequeños (< minSize). Con onlyMain, además descarta todo lo que
+ * queda fuera del recuadro de la estructura principal (cotas, leyendas, textos exteriores).
+ * Los muebles/tabiques interiores separados por puertas se conservan.
+ */
+function filterComponents(walls, w, h, minSize, onlyMain) {
   const seen = new Uint8Array(w * h);
+  const comps = [];
   const stack = [];
   for (let s = 0; s < walls.length; s++) {
     if (!walls[s] || seen[s]) continue;
-    const comp = [];
+    const cells = [];
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
     stack.push(s); seen[s] = 1;
     while (stack.length) {
       const p = stack.pop();
-      comp.push(p);
+      cells.push(p);
       const x = p % w, y = (p / w) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const nx = x + dx, ny = y + dy;
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
@@ -79,7 +147,22 @@ function removeSmall(walls, w, h, minSize) {
         if (walls[q] && !seen[q]) { seen[q] = 1; stack.push(q); }
       }
     }
-    if (comp.length < minSize) for (const p of comp) walls[p] = 0;
+    comps.push({ cells, x0, x1, y0, y1 });
+  }
+  if (!comps.length) return;
+  const largest = comps.reduce((m, c) => Math.max(m, c.cells.length), 0);
+  // recuadro conjunto de las piezas grandes (el perímetro puede estar partido por puertas/ventanas)
+  const main = { x0: w, x1: 0, y0: h, y1: 0 };
+  for (const c of comps) {
+    if (c.cells.length < largest * 0.1) continue;
+    main.x0 = Math.min(main.x0, c.x0); main.x1 = Math.max(main.x1, c.x1);
+    main.y0 = Math.min(main.y0, c.y0); main.y1 = Math.max(main.y1, c.y1);
+  }
+  const limit = Math.max(minSize, onlyMain ? largest * 0.003 : 0);
+  for (const c of comps) {
+    const cx = (c.x0 + c.x1) / 2, cy = (c.y0 + c.y1) / 2;
+    const outside = onlyMain && (cx < main.x0 || cx > main.x1 || cy < main.y0 || cy > main.y1);
+    if (outside || c.cells.length < limit) for (const p of c.cells) walls[p] = 0;
   }
 }
 
@@ -152,6 +235,13 @@ export function samplePlan() {
   L(400, 330, 560, 330); L(620, 330, 750, 330);
   L(580, 330, 580, 510);
   g.fillStyle = '#fff'; g.fillRect(200, 44, 90, 12); g.fillRect(560, 504, 80, 12);
+  // ruido: muebles, cotas, puertas y elementos sueltos
+  g.lineWidth = 2;
+  g.strokeRect(90, 330, 120, 60); g.strokeRect(100, 440, 90, 40);
+  g.strokeRect(440, 90, 100, 70); g.strokeRect(620, 360, 90, 50);
+  g.beginPath(); g.arc(230, 300, 60, 0, Math.PI / 2); g.stroke();
+  L(50, 20, 750, 20); L(50, 14, 50, 26); L(750, 14, 750, 26);
+  g.strokeRect(770, 200, 20, 20); g.strokeRect(10, 530, 30, 20);
   g.font = '16px sans-serif'; g.fillStyle = '#333';
   g.fillText('Salón', 160, 180); g.fillText('Cocina', 160, 420); g.fillText('Dormitorio', 520, 190);
   return c;

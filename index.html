@@ -26,7 +26,10 @@
       <label>Umbral de paredes <span id="v-th"></span>
         <input id="th" type="range" min="10" max="245" /></label>
       <label class="row"><input id="invert" type="checkbox" /> Paredes claras sobre fondo oscuro</label>
-      <label>Limpiar ruido (texto, cotas) <span id="v-min"></span>
+      <label class="row"><input id="onlyMain" type="checkbox" checked /> Solo las paredes de la vivienda</label>
+      <label>Quitar líneas finas (muebles, cotas) <span id="v-thin"></span>
+        <input id="thin" type="range" min="0" max="8" value="1" /></label>
+      <label>Limpiar ruido (texto, restos) <span id="v-min"></span>
         <input id="min" type="range" min="0" max="400" value="40" /></label>
       <label>Ancho real del plano <span id="v-m"></span>
         <input id="meters" type="range" min="3" max="80" value="15" step="0.5" /></label>
