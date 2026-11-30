@@ -167,6 +167,11 @@ export function detectWall(plan, debug) {
     const solid = open(mask, w, h, 1);
     let score = 0;
     for (let i = 0; i < n; i++) if (solid[i] && !big[i]) score++;
+    // el trazo de la pared es lo que más contrasta con el fondo; el halo del suavizado queda a medio camino
+    const bgC = centers[bg], cdist = colorDist(bgC[0], bgC[1], bgC[2], c);
+    // (solo con fondo oscuro o de color: con fondo blanco hay paredes de gris claro con contorno negro)
+    const bgLuma = 0.299 * bgC[0] + 0.587 * bgC[1] + 0.114 * bgC[2];
+    if (bgLuma < 170) score = Math.round(score * Math.min(1, cdist / 160) ** 2);
     if (score > bestScore) { bestScore = score; bestIdx = j; }
     // alternativa para planos de líneas muy finas: prioriza el color oscuro
     let fine = 0;
@@ -206,6 +211,8 @@ export function detectWall(plan, debug) {
   }
   // nunca tanto como para incluir el fondo
   tol = Math.round(Math.max(20, Math.min(tol, colorDist(bgc[0], bgc[1], bgc[2], color) * 0.6, 90)));
+  // fondo oscuro o de color (planos tipo blueprint): las líneas finas se ven muy atenuadas por el suavizado
+  if (0.299 * bgc[0] + 0.587 * bgc[1] + 0.114 * bgc[2] < 170) tol = Math.min(Math.round(colorDist(bgc[0], bgc[1], bgc[2], color) * 0.8), 130);
   // paredes dibujadas como banda gris claro con contorno negro (o rayado negro): el contorno también
   // es pared. Se usa solo si existe una cantidad apreciable de negro neutro
   const wl = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
@@ -213,7 +220,8 @@ export function detectWall(plan, debug) {
   for (let i = 0; i < n; i++) if (isDark(data[i * 4], data[i * 4 + 1], data[i * 4 + 2])) darkN++;
   const darkThr = wl >= 150 && Math.max(...color) - Math.min(...color) < 30 && darkN >= n * 0.004 ? DARK : 0;
   // fills: nº de colores de relleno de estancias (plano comercial a color, con muebles dibujados)
-  return { color, tol, fills, darkThr };
+  const darkBg = 0.299 * bgc[0] + 0.587 * bgc[1] + 0.114 * bgc[2] < 170; // blueprint: trazos claros sobre fondo oscuro
+  return { color, tol, fills, darkThr, darkBg };
 }
 
 const DARK = 100;
@@ -304,7 +312,9 @@ export function darkLines(plan, wallsMask, thr = 140) {
   for (let i = 0; i < out.length; i++) {
     if (near[i]) continue;
     const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2];
-    if (0.299 * r + 0.587 * g + 0.114 * b < thr && Math.max(r, g, b) - Math.min(r, g, b) < 60) out[i] = 1;
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (plan.darkBg) { if (lum > 150) out[i] = 1; } // fondo oscuro: el trazo es claro
+    else if (lum < thr && Math.max(r, g, b) - Math.min(r, g, b) < 60) out[i] = 1;
   }
   return out;
 }

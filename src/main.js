@@ -109,6 +109,7 @@ async function importSource(src, name) {
     return;
   }
   det = detectWall(plan);
+  plan.darkBg = det.darkBg;
   opts.tol = det.tol;
   opts.thin = det.darkThr || det.fills >= 3 ? 2 : 1;
   runDetection(true, name);
@@ -136,7 +137,8 @@ function gapEvidence(a, b, t) {
       if (x < 0 || y < 0 || x >= w || y >= h) continue;
       const i = (y * w + x) * 4;
       tot++;
-      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 190) hit++;
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      if (plan.darkBg ? lum > 150 : lum < 190) hit++;
     }
     cov.push(tot ? hit / tot : 0);
   }
@@ -149,7 +151,7 @@ function runDetection(initial, name) {
   const info = {};
   const walls = buildWalls(plan, {
     color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr,
-    furniture: opts.furniture, onlyMain: opts.onlyMain,
+    furniture: opts.furniture, onlyMain: opts.onlyMain, close: det.darkBg ? 6 : 1,
   }, info);
   const g = vectorize(walls, plan.w, plan.h);
   // los arcos están entre lo descartado y entre las líneas oscuras que no son muro
@@ -187,6 +189,7 @@ async function ensurePlan() {
   const img = await loadImage(store.imageURL);
   plan = readImage(img);
   det = detectWall(plan);
+  plan.darkBg = det.darkBg;
   opts.tol = det.tol;
   return true;
 }
@@ -359,7 +362,7 @@ function renderProject(side) {
 function drawPreview() {
   const cv = $('preview');
   if (!cv || !plan) return;
-  const walls = buildWalls(plan, { color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr, furniture: opts.furniture, onlyMain: opts.onlyMain });
+  const walls = buildWalls(plan, { color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr, furniture: opts.furniture, onlyMain: opts.onlyMain, close: det.darkBg ? 6 : 1 });
   cv.width = plan.w; cv.height = plan.h;
   const out = new Uint8ClampedArray(plan.data);
   for (let i = 0; i < walls.length; i++) if (walls[i]) { out[i * 4] = 235; out[i * 4 + 1] = 40; out[i * 4 + 2] = 40; }
