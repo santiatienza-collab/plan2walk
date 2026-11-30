@@ -172,7 +172,11 @@ function runDetection(initial, name) {
   const medT = ts[ts.length >> 1] || 6;
   const scale = initial ? Math.min(60 / plan.w, Math.max(4 / plan.w, 0.15 / medT)) : old.scale;
   const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name, arcs, evidence: gapEvidence,
-    maskAt: (x, y) => (x >= 0 && y >= 0 && x < plan.w && y < plan.h ? solid[y * plan.w + x] : 0) });
+    maskAt: (x, y) => (x >= 0 && y >= 0 && x < plan.w && y < plan.h ? solid[y * plan.w + x] : 0),
+    // trazo del plano (claro sobre fondo oscuro): las ventanas se dibujan como rectángulos pegados al muro.
+    // Solo en ese tipo de plano; en los de fondo blanco las cotas y el mobiliario darían falsos positivos.
+    inkAt: plan.darkBg ? (x, y) => x >= 0 && y >= 0 && x < plan.w && y < plan.h
+      && 0.299 * plan.data[(y * plan.w + x) * 4] + 0.587 * plan.data[(y * plan.w + x) * 4 + 1] + 0.114 * plan.data[(y * plan.w + x) * 4 + 2] > 150 : null });
   if (!initial) {
     Object.assign(next, {
       wallHeight: old.wallHeight, wallColor: old.wallColor, ceilingColor: old.ceilingColor,

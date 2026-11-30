@@ -381,6 +381,58 @@ export function carveWindows(st, evidence, maskAt) {
 }
 
 /**
+ * Ventanas dibujadas como un rectángulo pegado al muro por el lado de fachada (planos tipo blueprint):
+ * un tramo continuo de trazo paralelo al muro, a pocos píxeles de su cara exterior. Las cotas quedan más
+ * lejos y el mobiliario está por dentro, por eso solo se mira el lado que da al exterior.
+ */
+export function addProtrudingWindows(st, inkAt) {
+  const free = (p, nx, ny, t) => {
+    const x0 = p.x + nx * (t / 2 + 2), y0 = p.y + ny * (t / 2 + 2);
+    return !st.walls.some(w => {
+      const P = st.vertices[w.a], Q = st.vertices[w.b];
+      const ex = Q.x - P.x, ey = Q.y - P.y, den = nx * ey - ny * ex;
+      if (Math.abs(den) < 1e-9) return false;
+      const t1 = ((P.x - x0) * ey - (P.y - y0) * ex) / den, u = ((P.x - x0) * ny - (P.y - y0) * nx) / den;
+      return t1 > 0 && u >= -0.02 && u <= 1.02;
+    });
+  };
+  let n = 0;
+  for (const wl of st.walls.slice()) {
+    const g = wallGeom(st, wl), len = Math.floor(g.len);
+    if (wl.t * st.scale < 0.1 || len * st.scale < 1.5) continue;
+    const mid = { x: (g.ax + g.bx) / 2, y: (g.ay + g.by) / 2 };
+    for (const side of [1, -1]) {
+      const nx = g.nx * side, ny = g.ny * side;
+      if (!free(mid, nx, ny, wl.t)) continue; // no es fachada por este lado
+      const o0 = Math.ceil(wl.t / 2) + 2, o1 = o0 + Math.max(10, Math.round(0.18 / st.scale));
+      // por cada posición, el desfase al que hay trazo; un rectángulo mantiene un desfase casi constante
+      const off = new Float32Array(len).fill(-1);
+      for (let k = 0; k < len; k++) {
+        for (let o = o0; o <= o1; o++) {
+          if (inkAt(Math.round(g.ax + g.ux * k + nx * o), Math.round(g.ay + g.uy * k + ny * o))) { off[k] = o; break; }
+        }
+      }
+      let k = 0;
+      while (k < len) {
+        if (off[k] < 0) { k++; continue; }
+        let e = k;
+        while (e + 1 < len && off[e + 1] >= 0 && Math.abs(off[e + 1] - off[e]) <= 2) e++;
+        const runLen = e - k + 1, wm = runLen * st.scale;
+        const pos = (k + runLen / 2) / g.len;
+        const taken = st.openings.some(o => o.wall === wl.id && Math.abs(o.pos - pos) * g.len < (o.width / st.scale + runLen) / 2);
+        // entre 0,5 y 3,5 m, sin ocupar casi todo el muro (sería una línea de cota o un zócalo)
+        if (wm >= 0.5 && wm <= 3.5 && runLen < len * 0.8 && !taken) {
+          st.openings.push({ id: uid(st), wall: wl.id, pos, width: wm, type: 'window', sill: 0.9, height: 1.3, auto: true });
+          n++;
+        }
+        k = e + 1;
+      }
+    }
+  }
+  return n;
+}
+
+/**
  * Crea puertas a partir de los arcos de apertura dibujados en el plano. Cada arco da la bisagra, el
  * extremo opuesto del hueco y el lado hacia el que se abre. Se unen a los extremos de muro más cercanos.
  */
@@ -428,7 +480,7 @@ export function addArcDoors(st, arcs) {
 }
 
 /** Crea el proyecto a partir de muros vectorizados. */
-export function fromVector(g, { scale, imgW, imgH, name, arcs = [], evidence, maskAt }) {
+export function fromVector(g, { scale, imgW, imgH, name, arcs = [], evidence, maskAt, inkAt }) {
   const st = newState();
   st.scale = scale; st.imgW = imgW; st.imgH = imgH;
   if (name) st.name = name;
@@ -438,6 +490,7 @@ export function fromVector(g, { scale, imgW, imgH, name, arcs = [], evidence, ma
   addArcDoors(st, arcs);
   autoOpenings(st, evidence);
   if (evidence && maskAt) carveWindows(st, evidence, maskAt);
+  if (inkAt) addProtrudingWindows(st, inkAt);
   return st;
 }
 
