@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor } from './planParser.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask } from './planParser.js';
 import { vectorize } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
@@ -158,12 +158,14 @@ function runDetection(initial, name) {
   const arcs = findDoorArcs(lines, plan.w, plan.h);
   // banda del muro por su color (sin las líneas negras): se interrumpe donde hay una ventana
   const band = maskByColor(plan, det.color, opts.tol);
+  // núcleo macizo del muro (pilares y paños gruesos): las líneas finas de una ventana lo interrumpen
+  const solid = openMask(band, plan.w, plan.h, 4);
   const old = st();
   const ts = g.walls.map(w => w.t).sort((a, b) => a - b);
   const medT = ts[ts.length >> 1] || 6;
   const scale = initial ? Math.min(60 / plan.w, Math.max(4 / plan.w, 0.15 / medT)) : old.scale;
   const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name, arcs, evidence: gapEvidence,
-    maskAt: (x, y) => (x >= 0 && y >= 0 && x < plan.w && y < plan.h ? band[y * plan.w + x] : 0) });
+    maskAt: (x, y) => (x >= 0 && y >= 0 && x < plan.w && y < plan.h ? solid[y * plan.w + x] : 0) });
   if (!initial) {
     Object.assign(next, {
       wallHeight: old.wallHeight, wallColor: old.wallColor, ceilingColor: old.ceilingColor,

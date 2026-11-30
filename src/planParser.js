@@ -295,6 +295,9 @@ export function removeDoors(walls, w, h, info) {
   }
 }
 
+/** Apertura morfológica pública (quita lo más fino que 2r+1 px). */
+export const openMask = (mask, w, h, r) => open(mask, w, h, r);
+
 /** Líneas oscuras del plano que no son muro (arcos de puertas, muebles, texto), separadas de los muros. */
 export function darkLines(plan, wallsMask, thr = 140) {
   const { w, h, data } = plan, out = new Uint8Array(w * h), near = dilate(wallsMask, w, h, 3);

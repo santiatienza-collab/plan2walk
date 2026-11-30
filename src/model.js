@@ -254,7 +254,7 @@ export function autoOpenings(st, evidence) {
   const open = ends.filter(en => !ends.some(o2 => o2 !== en && o2.id === en.id && o2.wall !== en.wall
     && -(o2.dx * en.dx + o2.dy * en.dy) > cos15)); // otro muro continúa la línea: no hay hueco
   // sin imagen solo se unen huecos de paso; con ella también ventanas y cristaleras (hasta 7 m)
-  const minGap = 0.55 / st.scale, maxDoor = 1.45 / st.scale, maxGap = (evidence ? 7 : 1.45) / st.scale;
+  const minGap = 0.55 / st.scale, maxDoor = 1.45 / st.scale, maxGap = (evidence ? 14 : 1.45) / st.scale;
   const cos = Math.cos((11 * Math.PI) / 180);
   const crosses = (a, b) => st.walls.some(w => {
     if ([a.id, b.id].includes(w.a) || [a.id, b.id].includes(w.b)) return false;
@@ -350,14 +350,18 @@ export function carveWindows(st, evidence, maskAt) {
     }
     // media móvil corta y búsqueda de tramos de banda interrumpida
     const sm = cov.map((_, s) => { let a = 0, c = 0; for (let k = -3; k <= 3; k++) if (s + k >= 0 && s + k < len) { a += cov[s + k]; c++; } return a / c; });
-    const minRun = 0.5 / st.scale, maxRun = 7 / st.scale;
+    const minRun = 0.5 / st.scale, maxRun = 14 / st.scale;
+    // solo muros con tramos macizos: un muro fino de punta a punta no es un cerramiento acristalado
+    if (sm.filter(v => v >= 0.5).length < len * 0.1) continue;
     let s = 0;
     while (s < len) {
       if (sm[s] >= 0.5) { s++; continue; }
       let e = s;
       while (e < len && sm[e] < 0.5) e++;
       const runLen = e - s;
-      if (runLen >= minRun && runLen <= maxRun && s > 0.04 * len && e < 0.96 * len) {
+      // el tramo debe quedar entre dos apoyos: pilares dentro del muro o el vértice donde se une a otro muro
+      const startOk = s > 0.04 * len || vertexDegree(st, wl.a) > 1, endOk = e < 0.96 * len || vertexDegree(st, wl.b) > 1;
+      if (runLen >= minRun && runLen <= maxRun && startOk && endOk) {
         const a = { x: g.ax + g.ux * s, y: g.ay + g.uy * s }, b = { x: g.ax + g.ux * e, y: g.ay + g.uy * e };
         const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
         const lines = evidence(a, b, wl.t);
