@@ -152,6 +152,7 @@ export function detectWall(plan, debug) {
   for (let i = 0; i < n; i++) total[labels[i]]++;
   const bg = total.indexOf(Math.max(...total));
   let bestScore = -1, bestIdx = bg === 0 ? 1 : 0, fallback = -1, fbIdx = bestIdx, fills = 0;
+  const fillSet = [];
   centers.forEach((c, j) => {
     if (j === bg) return;
     const mask = new Uint8Array(n);
@@ -161,7 +162,7 @@ export function detectWall(plan, debug) {
     const big = open(mask, w, h, bigR);
     let bigCount = 0;
     for (let i = 0; i < n; i++) bigCount += big[i];
-    if (bigCount > count * 0.2) { if (bigCount > n * 0.015) fills++; return; } // relleno de estancias o suelos, no paredes
+    if (bigCount > count * 0.2) { if (bigCount > n * 0.015) { fills++; fillSet.push(j); } return; } // relleno de estancias o suelos, no paredes
     // área sólida de >= 3 px (sin rellenos enormes): las paredes son bandas anchas y planas;
     // el suavizado de bordes, las líneas finas y el texto no llegan a 3 px
     const solid = open(mask, w, h, 1);
@@ -221,7 +222,7 @@ export function detectWall(plan, debug) {
   const darkThr = wl >= 150 && Math.max(...color) - Math.min(...color) < 30 && darkN >= n * 0.004 ? DARK : 0;
   // fills: nº de colores de relleno de estancias (plano comercial a color, con muebles dibujados)
   const darkBg = 0.299 * bgc[0] + 0.587 * bgc[1] + 0.114 * bgc[2] < 170; // blueprint: trazos claros sobre fondo oscuro
-  return { color, tol, fills, darkThr, darkBg };
+  return { color, tol, fills, darkThr, darkBg, fillSet, labels, bg };
 }
 
 const DARK = 100;
@@ -358,6 +359,53 @@ export function findDoorArcs(mask, w, h) {
     });
   }
   return out;
+}
+
+/**
+ * Paredes de la envolvente en planos con habitaciones coloreadas: donde el color de una habitación toca el
+ * exterior blanco hay una pared, aunque el dibujo la represente con una línea fina que los filtros quitan.
+ * Solo en el borde con el exterior: entre habitaciones abiertas (pasillo, comedor) no se inventan muros.
+ */
+export function envelopeWalls(plan, det, walls) {
+  const { w, h, data } = plan, n = w * h;
+  if (!det.fillSet || !det.fillSet.length) return null;
+  const fill = new Uint8Array(n);
+  const inFill = new Set(det.fillSet);
+  for (let i = 0; i < n; i++) if (inFill.has(det.labels[i])) fill[i] = 1;
+  // se cierran los huecos que dejan muebles y textos dentro del relleno
+  const rr = Math.max(4, Math.round(Math.min(w, h) * 0.008));
+  // y se descartan los trazos finos (cotas, texto) que caen en el mismo color: solo cuentan regiones anchas
+  const closed = open(erode(dilate(fill, w, h, rr), w, h, rr), w, h, Math.max(6, rr));
+
+  // exterior: blanco conectado con el borde de la imagen
+  const white = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const r0 = data[i * 4], g0 = data[i * 4 + 1], b0 = data[i * 4 + 2];
+    if (0.299 * r0 + 0.587 * g0 + 0.114 * b0 > 235 && Math.max(r0, g0, b0) - Math.min(r0, g0, b0) < 25) white[i] = 1;
+  }
+  const ext = new Uint8Array(n), stack = [];
+  const push = i => { if (white[i] && !ext[i]) { ext[i] = 1; stack.push(i); } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (stack.length) {
+    const i = stack.pop(), x = i % w, y = (i / w) | 0;
+    if (x > 0) push(i - 1);
+    if (x < w - 1) push(i + 1);
+    if (y > 0) push(i - w);
+    if (y < h - 1) push(i + w);
+  }
+  // borde exterior del relleno cerrado: el relleno cerca del exterior
+  const nearExt = dilate(ext, w, h, Math.max(6, Math.round(rr * 1.4)));
+  const inner = erode(closed, w, h, 2);
+  const edge = new Uint8Array(n);
+  for (let i = 0; i < n; i++) edge[i] = closed[i] && !inner[i] && nearExt[i] ? 1 : 0;
+  // solo tramos rectos largos (un borde de pared), y donde aún no hay pared
+  const L = Math.max(50, Math.round(Math.min(w, h) * 0.045));
+  const runs = straightRuns(edge, w, h, L);
+  const have = dilate(walls, w, h, 7);
+  const add = new Uint8Array(n);
+  for (let i = 0; i < n; i++) add[i] = edge[i] && runs[i] && !have[i] ? 1 : 0;
+  return dilate(add, w, h, 2);
 }
 
 /**

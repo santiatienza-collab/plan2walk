@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask } from './planParser.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask, envelopeWalls } from './planParser.js';
 import { vectorize } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
@@ -153,6 +153,11 @@ function runDetection(initial, name) {
     color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr,
     furniture: opts.furniture, onlyMain: opts.onlyMain, close: det.darkBg ? 6 : 1,
   }, info);
+  // planos con habitaciones coloreadas: se completa la envolvente donde la pared es una línea muy fina
+  if (det.fills >= 3) {
+    const extra = envelopeWalls(plan, det, walls);
+    if (extra) for (let i = 0; i < walls.length; i++) if (extra[i]) walls[i] = 1;
+  }
   const g = vectorize(walls, plan.w, plan.h);
   // los arcos están entre lo descartado y entre las líneas oscuras que no son muro
   const lines = darkLines(plan, walls);
