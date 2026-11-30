@@ -23,6 +23,7 @@ export class Editor {
     this.imgAlpha = 0.45;
     this.showDims = false;
     this.showGrid = true;
+    this.showLeaks = false;
     this.showImage = true;
     this.drag = null;
     this.det = null;
@@ -457,6 +458,17 @@ export class Editor {
     for (const f of st.furniture) this.#drawFurniture(ctx, f);
     // selección y vértices
     this.#drawSelection(ctx);
+    // extremos de muro sueltos (por donde una estancia no se cierra)
+    if (this.showLeaks) {
+      const deg = {};
+      for (const wl of st.walls) { deg[wl.a] = (deg[wl.a] || 0) + 1; deg[wl.b] = (deg[wl.b] || 0) + 1; }
+      ctx.strokeStyle = '#e0592a'; ctx.lineWidth = 2 / this.view.s; ctx.fillStyle = 'rgba(224,89,42,0.25)';
+      for (const [id, d] of Object.entries(deg)) {
+        if (d !== 1) continue;
+        const p = st.vertices[id];
+        ctx.beginPath(); ctx.arc(p.x, p.y, 9 / this.view.s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    }
     // previsualización
     this.#drawPreview(ctx);
     ctx.restore();

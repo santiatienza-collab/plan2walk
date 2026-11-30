@@ -433,6 +433,97 @@ export function addProtrudingWindows(st, inkAt) {
 }
 
 /**
+ * Cierra los huecos que quedan sin tratar para que las estancias se puedan medir: los extremos de muro
+ * enfrentados se unen con una apertura (puerta, ventana o paso según su ancho y si es fachada), y un extremo
+ * que apunta a un muro cercano se une a él con un paso. Todas son aperturas automáticas editables.
+ */
+export function closeGaps(st) {
+  const degOf = () => { const d = {}; for (const w of st.walls) { d[w.a] = (d[w.a] || 0) + 1; d[w.b] = (d[w.b] || 0) + 1; } return d; };
+  const endsOf = () => {
+    const deg = degOf(), out = [];
+    for (const w of st.walls) {
+      for (const [e, o] of [[w.a, w.b], [w.b, w.a]]) {
+        if (deg[e] !== 1) continue;
+        const E = st.vertices[e], O = st.vertices[o], L = Math.hypot(E.x - O.x, E.y - O.y) || 1;
+        out.push({ id: e, x: E.x, y: E.y, dx: (E.x - O.x) / L, dy: (E.y - O.y) / L, t: w.t, wall: w.id, len: L });
+      }
+    }
+    return out;
+  };
+  const facade = (p, nx, ny, t) => {
+    const x0 = p.x + nx * (t / 2 + 2), y0 = p.y + ny * (t / 2 + 2);
+    return !st.walls.some(w => {
+      const P = st.vertices[w.a], Q = st.vertices[w.b], ex = Q.x - P.x, ey = Q.y - P.y, den = nx * ey - ny * ex;
+      if (Math.abs(den) < 1e-9) return false;
+      const t1 = ((P.x - x0) * ey - (P.y - y0) * ex) / den, u = ((P.x - x0) * ny - (P.y - y0) * nx) / den;
+      return t1 > 0 && u >= -0.02 && u <= 1.02;
+    });
+  };
+  const crosses = (a, b, skip) => st.walls.some(w => {
+    if (skip.includes(w.a) || skip.includes(w.b)) return false;
+    const P = st.vertices[w.a], Q = st.vertices[w.b];
+    const o = (p, q, r2) => (q.x - p.x) * (r2.y - p.y) - (q.y - p.y) * (r2.x - p.x);
+    const A = { x: a.x + (b.x - a.x) * 0.1, y: a.y + (b.y - a.y) * 0.1 }, B = { x: b.x + (a.x - b.x) * 0.1, y: b.y + (a.y - b.y) * 0.1 };
+    return o(A, B, P) * o(A, B, Q) < 0 && o(P, Q, A) * o(P, Q, B) < 0;
+  });
+  const maxPair = 3.5 / st.scale, minGap = 0.4 / st.scale, maxRay = 1.6 / st.scale;
+  let n = 0;
+  // --- 1) extremos enfrentados
+  {
+    const ends = endsOf(), pairs = [];
+    for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) {
+      const a = ends[i], b = ends[j];
+      if (a.wall === b.wall) continue;
+      const gx = b.x - a.x, gy = b.y - a.y, d = Math.hypot(gx, gy);
+      if (d < minGap || d > maxPair) continue;
+      if (a.dx * gx / d + a.dy * gy / d < 0.9 || -b.dx * gx / d - b.dy * gy / d < 0.9) continue;
+      if (Math.abs(a.dx * gy - a.dy * gx) > 1.2 * Math.max(a.t, b.t) + 4) continue;
+      if (crosses(a, b, [a.id, b.id])) continue;
+      pairs.push({ a, b, d });
+    }
+    pairs.sort((p, q) => p.d - q.d);
+    const used = new Set();
+    for (const p of pairs) {
+      if (used.has(p.a.id) || used.has(p.b.id)) continue;
+      used.add(p.a.id); used.add(p.b.id);
+      const w = addWall(st, p.a.id, p.b.id, (p.a.t + p.b.t) / 2);
+      if (!w) continue;
+      const wm = p.d * st.scale, mid = { x: (p.a.x + p.b.x) / 2, y: (p.a.y + p.b.y) / 2 }, nx = -(p.b.y - p.a.y) / p.d, ny = (p.b.x - p.a.x) / p.d;
+      const outer = facade(mid, nx, ny, w.t) || facade(mid, -nx, -ny, w.t);
+      let op;
+      if (wm <= 1.15 && !outer) op = { type: 'door', sill: 0, height: 2.1 };
+      else if (outer) op = wm > 2.4 ? { type: 'glass', sill: 0, height: 2.4 } : { type: 'window', sill: 0.9, height: 1.3 };
+      else op = { type: wm > 1.15 ? 'open' : 'door', sill: 0, height: 2.1 };
+      st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: wm, ...op, auto: true });
+      n++;
+    }
+  }
+  // --- 2) extremo que apunta a un muro cercano
+  for (const e of endsOf()) {
+    if (e.len < 2 * e.t) continue;
+    let best = null;
+    for (const tw of st.walls) {
+      if (tw.id === e.wall || tw.a === e.id || tw.b === e.id) continue;
+      const P = st.vertices[tw.a], Q = st.vertices[tw.b], ex = Q.x - P.x, ey = Q.y - P.y, el = Math.hypot(ex, ey) || 1;
+      const den = e.dx * ey - e.dy * ex;
+      if (Math.abs(den) / el < 0.6) continue; // casi paralelo
+      const sRay = ((P.x - e.x) * ey - (P.y - e.y) * ex) / den, u = ((P.x - e.x) * e.dy - (P.y - e.y) * e.dx) / den;
+      if (sRay < minGap || sRay > maxRay || u < 0.04 || u > 0.96) continue;
+      if (!best || sRay < best.s) best = { tw, u, s: sRay };
+    }
+    if (!best) continue;
+    const H = { x: e.x + e.dx * best.s, y: e.y + e.dy * best.s };
+    if (crosses(e, H, [e.id])) continue;
+    const hv = splitWall(st, best.tw, best.u, H.x, H.y);
+    const w = addWall(st, e.id, hv, e.t);
+    if (!w) continue;
+    st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: best.s * st.scale, type: best.s * st.scale <= 1.15 ? 'door' : 'open', sill: 0, height: 2.1, auto: true });
+    n++;
+  }
+  return n;
+}
+
+/**
  * Crea puertas a partir de los arcos de apertura dibujados en el plano. Cada arco da la bisagra, el
  * extremo opuesto del hueco y el lado hacia el que se abre. Se unen a los extremos de muro más cercanos.
  */
@@ -491,6 +582,7 @@ export function fromVector(g, { scale, imgW, imgH, name, arcs = [], evidence, ma
   autoOpenings(st, evidence);
   if (evidence && maskAt) carveWindows(st, evidence, maskAt);
   if (inkAt) addProtrudingWindows(st, inkAt);
+  closeGaps(st);
   return st;
 }
 

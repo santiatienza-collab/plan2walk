@@ -331,6 +331,8 @@ function renderProject(side) {
   <div class="sec"><h3>Vista del plano</h3>
     <label class="fld"><span>Transparencia del plano original</span><input type="range" id="ia" min="0" max="1" step="0.05" value="${editor.imgAlpha}"></label>
     <div class="row"><input type="checkbox" id="grid" ${editor.showGrid ? 'checked' : ''}> <label for="grid">Rejilla de 1 m</label></div>
+    <div class="row"><input type="checkbox" id="leaks" ${editor.showLeaks ? 'checked' : ''}> <label for="leaks">Resaltar extremos de muro sueltos</label></div>
+    <p class="hint">Los círculos naranjas marcan muros que no se unen a otro: por ahí una estancia no se cierra. Son huecos de puerta o ventana, o muros que faltan.</p>
   </div>
   <details id="detd"><summary>Detección de muros</summary>
     <p class="hint">Si la detección automática no acierta, ajusta y vuelve a detectar. Lo que hayas editado a mano se reemplaza (se puede deshacer).</p>
@@ -352,6 +354,7 @@ function renderProject(side) {
   side.querySelectorAll('[data-room]').forEach(b => { b.onclick = () => editor.select({ type: 'room', id: +b.dataset.room }); });
   on('ia', 'input', () => { editor.imgAlpha = +$('ia').value; editor.dirty = true; });
   on('grid', 'change', () => { editor.showGrid = $('grid').checked; editor.dirty = true; });
+  on('leaks', 'change', () => { editor.showLeaks = $('leaks').checked; editor.dirty = true; });
   on('newplan', 'click', () => $('file').click());
   on('redetect', 'click', async () => {
     if (!(await ensurePlan())) return toast('No hay plano original para volver a analizar.');

@@ -426,6 +426,145 @@ function extendFreeEnds(g) {
   return g;
 }
 
+/* ---------------------------------------------------------------------------------------- */
+/* Regularización de orientaciones y reparación topológica                                   */
+/* ---------------------------------------------------------------------------------------- */
+
+const ang180 = (dx, dy) => { let a = (Math.atan2(dy, dx) * 180) / Math.PI; if (a < 0) a += 180; return a >= 180 ? a - 180 : a; };
+const angDiff = (a, b) => { const d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+
+/**
+ * Busca la orientación dominante de los muros que no son horizontales ni verticales (fachadas en diagonal)
+ * y alinea con ella los muros casi paralelos o perpendiculares. Así los tramos de una misma fachada
+ * comparten ángulo exacto y los muros perpendiculares forman esquinas rectas.
+ */
+function alignDominant(g, tolDeg = 7) {
+  const V = g.vertices;
+  const items = g.walls.map((wl, k) => {
+    const A = V[wl.a], B = V[wl.b];
+    return { k, a: ang180(B.x - A.x, B.y - A.y), len: Math.hypot(B.x - A.x, B.y - A.y) };
+  });
+  const total = items.reduce((t, i) => t + i.len, 0) || 1;
+  const off = i => Math.min(angDiff(i.a, 0), angDiff(i.a, 90));
+  const others = items.filter(i => off(i) > 2.5); // lo que no está ya sobre los ejes
+  if (!others.length) return g;
+  // histograma ponderado por longitud, en pasos de 1°, suavizado
+  const hist = new Float64Array(180);
+  for (const i of others) for (let d = -3; d <= 3; d++) hist[((Math.round(i.a) + d) % 180 + 180) % 180] += i.len * (4 - Math.abs(d));
+  let peak = 0;
+  for (let a = 1; a < 180; a++) if (hist[a] > hist[peak]) peak = a;
+  const near = others.filter(i => angDiff(i.a, peak) <= tolDeg || angDiff(i.a, peak + 90) <= tolDeg);
+  const weight = near.reduce((t, i) => t + i.len, 0);
+  if (near.length < 2 || weight < 0.06 * total) return g;
+  // ángulo medio ponderado de los muros cercanos al pico (afinado)
+  let sx = 0, sy = 0;
+  for (const i of near) { const d = angDiff(i.a, peak) <= tolDeg ? i.a : (i.a + 90) % 180; sx += Math.cos((2 * d * Math.PI) / 180) * i.len; sy += Math.sin((2 * d * Math.PI) / 180) * i.len; }
+  const theta = ((Math.atan2(sy, sx) / 2) * 180) / Math.PI, th = (theta * Math.PI) / 180;
+  const ux = Math.cos(th), uy = Math.sin(th), nx = -uy, ny = ux;
+  for (let it = 0; it < 6; it++) {
+    for (const i of near) {
+      const wl = g.walls[i.k], A = V[wl.a], B = V[wl.b];
+      const alongTheta = angDiff(i.a, theta) <= angDiff(i.a, theta + 90);
+      if (alongTheta) { // muro paralelo al ángulo dominante: misma coordenada perpendicular
+        const m = ((A.x * nx + A.y * ny) + (B.x * nx + B.y * ny)) / 2;
+        for (const P of [A, B]) { const d = m - (P.x * nx + P.y * ny); P.x += nx * d; P.y += ny * d; }
+      } else { // perpendicular: misma coordenada a lo largo
+        const m = ((A.x * ux + A.y * uy) + (B.x * ux + B.y * uy)) / 2;
+        for (const P of [A, B]) { const d = m - (P.x * ux + P.y * uy); P.x += ux * d; P.y += uy * d; }
+      }
+    }
+  }
+  return g;
+}
+
+/**
+ * Repara el grafo: los extremos que casi tocan otro muro se unen en T, y los extremos enfrentados y
+ * alineados con un hueco muy pequeño se unen con un muro. Los huecos grandes (puertas, ventanas) no se
+ * tocan: los trata autoOpenings. Así las estancias se cierran y los muros no quedan con puntas sueltas.
+ */
+function repairGraph(g) {
+  const V = g.vertices;
+  const tMax = g.walls.reduce((m, w) => Math.max(m, w.t), 4);
+  let changed = 0;
+  // --- 1) unión en T
+  for (let round = 0; round < 3; round++) {
+    const deg = degrees(g);
+    let any = false;
+    for (let v = 0; v < V.length; v++) {
+      if (deg[v] !== 1) continue;
+      const wi = g.walls.findIndex(w => w.a === v || w.b === v);
+      if (wi < 0) continue;
+      const w = g.walls[wi], o = w.a === v ? w.b : w.a;
+      const E = V[v], O = V[o], L = Math.hypot(E.x - O.x, E.y - O.y);
+      if (L < 3 * w.t) continue; // solo prolongar muros con entidad, no restos
+      const dx = (E.x - O.x) / L, dy = (E.y - O.y) / L;
+      let best = null;
+      g.walls.forEach((tw, ti) => {
+        if (ti === wi || tw.a === v || tw.b === v) return;
+        const P = V[tw.a], Q = V[tw.b], ex = Q.x - P.x, ey = Q.y - P.y, el = Math.hypot(ex, ey);
+        if (el < 1e-6) return;
+        const den = dx * ey - dy * ex;
+        if (Math.abs(den) / el < 0.5) return; // casi paralelo: no es una unión en T
+        const sRay = ((P.x - E.x) * ey - (P.y - E.y) * ex) / den;
+        const u = ((P.x - E.x) * dy - (P.y - E.y) * dx) / den;
+        const reach = 1.2 * (tw.t / 2) + 2.2 * Math.max(w.t, tw.t) + 3;
+        if (sRay < -tw.t / 2 || sRay > reach || u < -0.02 || u > 1.02) return;
+        if (!best || sRay < best.s) best = { ti, u, s: sRay, el };
+      });
+      if (!best) continue;
+      const tw = g.walls[best.ti];
+      const H = { x: E.x + dx * Math.max(0, best.s), y: E.y + dy * Math.max(0, best.s) };
+      let target;
+      const endTol = (tw.t * 0.9) / best.el;
+      if (best.u < endTol) target = tw.a;
+      else if (best.u > 1 - endTol) target = tw.b;
+      else {
+        // el muro se parte en el punto de unión
+        V.push({ x: H.x, y: H.y });
+        target = V.length - 1;
+        g.walls.push({ a: target, b: tw.b, t: tw.t });
+        tw.b = target;
+      }
+      if (w.a === v) w.a = target; else w.b = target;
+      deg[v] = 0;
+      any = true;
+      changed++;
+    }
+    if (!any) break;
+  }
+  // --- 2) extremos enfrentados y alineados con un hueco pequeño
+  const deg2 = degrees(g);
+  const ends = [];
+  g.walls.forEach((w, wi) => {
+    for (const [e, o] of [[w.a, w.b], [w.b, w.a]]) {
+      if (deg2[e] !== 1) continue;
+      const E = V[e], O = V[o], L = Math.hypot(E.x - O.x, E.y - O.y) || 1;
+      ends.push({ e, wi, x: E.x, y: E.y, dx: (E.x - O.x) / L, dy: (E.y - O.y) / L, t: w.t });
+    }
+  });
+  const pairs = [];
+  for (let i = 0; i < ends.length; i++) for (let j = i + 1; j < ends.length; j++) {
+    const a = ends[i], b = ends[j];
+    if (a.wi === b.wi) continue;
+    const gx = b.x - a.x, gy = b.y - a.y, d = Math.hypot(gx, gy);
+    const maxGap = 3.2 * Math.max(a.t, b.t);
+    if (d < 1 || d > maxGap) continue;
+    if (a.dx * gx / d + a.dy * gy / d < 0.94 || -b.dx * gx / d - b.dy * gy / d < 0.94) continue;
+    if (Math.abs(a.dx * gy - a.dy * gx) > 0.7 * Math.max(a.t, b.t)) continue;
+    pairs.push({ a, b, d });
+  }
+  pairs.sort((p, q) => p.d - q.d);
+  const used = new Set();
+  for (const p of pairs) {
+    if (used.has(p.a.e) || used.has(p.b.e)) continue;
+    used.add(p.a.e); used.add(p.b.e);
+    g.walls.push({ a: p.a.e, b: p.b.e, t: (p.a.t + p.b.t) / 2 });
+    changed++;
+  }
+  void tMax;
+  return changed;
+}
+
 function cleanGraph(g0) {
   let g = pruneSpurs(g0);
   g = compact(g);
@@ -434,11 +573,14 @@ function cleanGraph(g0) {
   g = compact(g);
   g = simplifyCollinear(g);
   orthogonalize(g);
+  alignDominant(g);
+  orthogonalize(g); // los ejes tienen prioridad sobre la alineación de diagonales
   g = mergeClose(g, 2.5);
   g = simplifyCollinear(g);
   g = compact(g);
   unifyThickness(g);
   extendFreeEnds(g);
+  repairGraph(g);
   // quitar muros diminutos aislados (restos)
   const deg = degrees(g);
   g.walls = g.walls.filter((wl, k) => !(deg[wl.a] === 1 && deg[wl.b] === 1 && wallLen(g, k) < Math.max(10, 2.2 * wl.t)));
