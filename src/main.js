@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines } from './planParser.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor } from './planParser.js';
 import { vectorize } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
@@ -51,6 +51,7 @@ const ICON = {
   wall: '<path d="M3 17L17 3"/><path d="M7 21L21 7" opacity=".5"/>',
   door: '<path d="M4 20V4h2m0 16h14"/><path d="M6 20A14 14 0 0 1 20 6" /><path d="M6 20V6"/>',
   window: '<rect x="3" y="9" width="18" height="6"/><path d="M12 9v6"/>',
+  glass: '<rect x="3" y="5" width="18" height="14"/><path d="M9 5v14M15 5v14"/>',
   open: '<path d="M3 8h5m8 0h5M3 16h5m8 0h5" /><path d="M10 12h4" stroke-dasharray="1 2"/>',
   furniture: '<rect x="3" y="10" width="18" height="8" rx="2"/><path d="M5 10V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"/>',
   measure: '<path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2m1-5l2 2m1-5l2 2"/>',
@@ -64,7 +65,7 @@ const ICON = {
 const ic = k => `<svg viewBox="0 0 24 24">${ICON[k]}</svg>`;
 const TOOLS = [
   ['undo', 'Deshacer', 'undo'], ['redo', 'Rehacer', 'redo'], null,
-  ['select', 'Selec.', 'select'], ['wall', 'Muro', 'wall'], ['opening:door', 'Puerta', 'door'], ['opening:window', 'Ventana', 'window'],
+  ['select', 'Selec.', 'select'], ['wall', 'Muro', 'wall'], ['opening:door', 'Puerta', 'door'], ['opening:window', 'Ventana', 'window'], ['opening:glass', 'Cristal.', 'glass'],
   ['opening:open', 'Paso', 'open'], ['furniture', 'Mueble', 'furniture'], ['measure', 'Medir', 'measure'], ['calibrate', 'Escala', 'calibrate'],
   null, ['fit', 'Ajustar', 'fit'], ['dims', 'Cotas', 'dims'], ['image', 'Fondo', 'image'],
 ];
@@ -119,6 +120,31 @@ async function importSource(src, name) {
   toast('Plano convertido. Calibra la escala con una medida real (herramienta Escala) para obtener cotas exactas.', 6500);
 }
 
+/**
+ * Cuenta las líneas paralelas oscuras que atraviesan un hueco entre muros. Una ventana o una cristalera
+ * se dibuja con 2 o 3 líneas finas a lo largo del hueco; una puerta o un paso, con ninguna.
+ */
+function gapEvidence(a, b, t) {
+  const { w, h, data } = plan;
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
+  const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, half = Math.ceil(t / 2) + 1;
+  const cov = [];
+  for (let o = -half; o <= half; o++) {
+    let hit = 0, tot = 0;
+    for (let s = L * 0.14; s <= L * 0.86; s += 1) {
+      const x = Math.round(a.x + ux * s + nx * o), y = Math.round(a.y + uy * s + ny * o);
+      if (x < 0 || y < 0 || x >= w || y >= h) continue;
+      const i = (y * w + x) * 4;
+      tot++;
+      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 190) hit++;
+    }
+    cov.push(tot ? hit / tot : 0);
+  }
+  let runs = 0, inRun = false;
+  for (const c of cov) { if (c >= 0.6) { if (!inRun) { runs++; inRun = true; } } else inRun = false; }
+  return runs;
+}
+
 function runDetection(initial, name) {
   const info = {};
   const walls = buildWalls(plan, {
@@ -130,11 +156,14 @@ function runDetection(initial, name) {
   const lines = darkLines(plan, walls);
   if (info.arcs) for (let i = 0; i < lines.length; i++) if (info.arcs[i]) lines[i] = 1;
   const arcs = findDoorArcs(lines, plan.w, plan.h);
+  // banda del muro por su color (sin las líneas negras): se interrumpe donde hay una ventana
+  const band = maskByColor(plan, det.color, opts.tol);
   const old = st();
   const ts = g.walls.map(w => w.t).sort((a, b) => a - b);
   const medT = ts[ts.length >> 1] || 6;
   const scale = initial ? Math.min(60 / plan.w, Math.max(4 / plan.w, 0.15 / medT)) : old.scale;
-  const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name, arcs });
+  const next = fromVector(g, { scale, imgW: plan.w, imgH: plan.h, name: name || old.name, arcs, evidence: gapEvidence,
+    maskAt: (x, y) => (x >= 0 && y >= 0 && x < plan.w && y < plan.h ? band[y * plan.w + x] : 0) });
   if (!initial) {
     Object.assign(next, {
       wallHeight: old.wallHeight, wallColor: old.wallColor, ceilingColor: old.ceilingColor,
@@ -379,15 +408,15 @@ function renderWall(side, sel) {
 function renderOpening(side, sel) {
   const S = st(), o = S.openings.find(q => q.id === sel.id);
   if (!o) return renderProject(side);
-  side.innerHTML = `<div class="sec"><h2>${{ door: 'Puerta', window: 'Ventana', open: 'Paso' }[o.type]}</h2>
-    ${field('Tipo', `<select id="ot"><option value="door" ${o.type === 'door' ? 'selected' : ''}>Puerta</option><option value="window" ${o.type === 'window' ? 'selected' : ''}>Ventana</option><option value="open" ${o.type === 'open' ? 'selected' : ''}>Paso sin marco</option></select>`)}
+  side.innerHTML = `<div class="sec"><h2>${{ door: 'Puerta', window: 'Ventana', glass: 'Cristalera', open: 'Paso' }[o.type]}</h2>
+    ${field('Tipo', `<select id="ot"><option value="door" ${o.type === 'door' ? 'selected' : ''}>Puerta</option><option value="window" ${o.type === 'window' ? 'selected' : ''}>Ventana</option><option value="glass" ${o.type === 'glass' ? 'selected' : ''}>Cristalera (muro de cristal)</option><option value="open" ${o.type === 'open' ? 'selected' : ''}>Paso sin marco</option></select>`)}
     ${field('Ancho', numIn('ow', o.width, 0.3, 6, 0.05), 'm')}
     ${field('Alto', numIn('oh', o.height, 0.3, 3.5, 0.05), 'm')}
-    ${o.type === 'window' ? field('Altura del alféizar', numIn('os', o.sill, 0, 2, 0.05), 'm') : ''}
+    ${o.type === 'window' || o.type === 'glass' ? field('Altura del alféizar', numIn('os', o.sill, 0, 2, 0.05), 'm') : ''}
     ${o.type === 'door' ? `<div class="row"><input type="checkbox" id="of" ${o.flip ? 'checked' : ''}> <label for="of">Abrir hacia el otro lado</label></div><div class="row"><input type="checkbox" id="om" ${o.mirror ? 'checked' : ''}> <label for="om">Bisagra en el otro extremo</label></div>` : ''}
     <button class="btn danger" id="del">Eliminar</button></div>`;
   const upd = fn => store.change(s => { const q = s.openings.find(x => x.id === sel.id); if (q) fn(q); });
-  on('ot', 'change', () => { upd(q => { q.type = $('ot').value; q.auto = false; if (q.type === 'window' && !q.sill) { q.sill = 0.9; q.height = Math.min(q.height, 1.3); } if (q.type !== 'window') q.sill = 0; }); renderSide(); });
+  on('ot', 'change', () => { upd(q => { q.type = $('ot').value; q.auto = false; if (q.type === 'window' && !q.sill) { q.sill = 0.9; q.height = Math.min(q.height, 1.3); } if (q.type === 'glass') { q.sill = 0; q.height = 2.4; } if (q.type !== 'window' && q.type !== 'glass') q.sill = 0; }); renderSide(); });
   on('ow', 'change', () => upd(q => { q.width = Math.max(0.3, +$('ow').value || 0.9); q.auto = false; }));
   on('oh', 'change', () => upd(q => { q.height = Math.max(0.3, +$('oh').value || 2.1); }));
   on('os', 'change', () => upd(q => { q.sill = Math.max(0, +$('os').value || 0); }));

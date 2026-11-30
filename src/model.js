@@ -152,7 +152,7 @@ export function rasterize(st, { cell, openThrough = false } = {}) {
   }
   if (openThrough) {
     for (const o of st.openings) {
-      if (o.type === 'window') continue;
+      if (o.type === 'window' || o.type === 'glass') continue;
       const wl = st.walls.find(w => w.id === o.wall);
       if (!wl) continue;
       const g = wallGeom(st, wl), half = o.width / st.scale / 2, cx = g.ax + g.ux * g.len * o.pos, cy = g.ay + g.uy * g.len * o.pos;
@@ -242,7 +242,7 @@ export function setRoomInfo(st, room, patch) {
  * Une con una puerta los extremos de muros alineados que dejan un hueco de paso. Un extremo cuenta aunque
  * el vértice esté unido a otros muros, siempre que ninguno de ellos continúe la misma línea.
  */
-export function autoOpenings(st) {
+export function autoOpenings(st, evidence) {
   const ends = [];
   for (const w of st.walls) {
     for (const [e, o] of [[w.a, w.b], [w.b, w.a]]) {
@@ -253,7 +253,28 @@ export function autoOpenings(st) {
   const cos15 = Math.cos((15 * Math.PI) / 180);
   const open = ends.filter(en => !ends.some(o2 => o2 !== en && o2.id === en.id && o2.wall !== en.wall
     && -(o2.dx * en.dx + o2.dy * en.dy) > cos15)); // otro muro continúa la línea: no hay hueco
-  const minGap = 0.55 / st.scale, maxGap = 1.45 / st.scale, cos = Math.cos((11 * Math.PI) / 180);
+  // sin imagen solo se unen huecos de paso; con ella también ventanas y cristaleras (hasta 7 m)
+  const minGap = 0.55 / st.scale, maxDoor = 1.45 / st.scale, maxGap = (evidence ? 7 : 1.45) / st.scale;
+  const cos = Math.cos((11 * Math.PI) / 180);
+  const crosses = (a, b) => st.walls.some(w => {
+    if ([a.id, b.id].includes(w.a) || [a.id, b.id].includes(w.b)) return false;
+    const P = st.vertices[w.a], Q = st.vertices[w.b];
+    const o = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    // se acorta el hueco un 10 % por cada lado para no contar los muros donde apoya
+    const A = { x: a.x + (b.x - a.x) * 0.1, y: a.y + (b.y - a.y) * 0.1 }, B = { x: b.x + (a.x - b.x) * 0.1, y: b.y + (a.y - b.y) * 0.1 };
+    return o(A, B, P) * o(A, B, Q) < 0 && o(P, Q, A) * o(P, Q, B) < 0;
+  });
+  /** ¿Sale un rayo desde p en la dirección (nx,ny) sin tocar ningún muro? */
+  const freeRay = (p, nx, ny, t) => {
+    const x0 = p.x + nx * (t / 2 + 2), y0 = p.y + ny * (t / 2 + 2);
+    return !st.walls.some(w => {
+      const P = st.vertices[w.a], Q = st.vertices[w.b];
+      const ex = Q.x - P.x, ey = Q.y - P.y, den = nx * ey - ny * ex;
+      if (Math.abs(den) < 1e-9) return false;
+      const s = ((P.x - x0) * ey - (P.y - y0) * ex) / den, u = ((P.x - x0) * ny - (P.y - y0) * nx) / den;
+      return s > 0 && u >= -0.02 && u <= 1.02;
+    });
+  };
   const pairs = [];
   for (let i = 0; i < open.length; i++) for (let j = i + 1; j < open.length; j++) {
     const a = open[i], b = open[j];
@@ -262,7 +283,17 @@ export function autoOpenings(st) {
     if (d < minGap || d > maxGap) continue;
     if (a.dx * gx / d + a.dy * gy / d < cos || -b.dx * gx / d - b.dy * gy / d < cos) continue;
     if (Math.abs(a.dx * gy - a.dy * gx) > 0.6 * Math.max(a.t, b.t) + 3) continue;
-    pairs.push({ a, b, d });
+    // líneas paralelas dentro del hueco = ventana o cristalera; un hueco sin líneas solo puede ser paso o puerta
+    let lines = evidence ? evidence(a, b, (a.t + b.t) / 2) : 0;
+    // el acristalado está en la fachada: por un lado del hueco se llega al exterior sin tocar ningún muro.
+    // Un tabique de doble línea o un hueco interior no cumple y no se toma por cristal.
+    if (lines >= 2) {
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, nx = -gy / d, ny = gx / d;
+      if (!(freeRay(mid, nx, ny, a.t) || freeRay(mid, -nx, -ny, a.t))) lines = 0;
+    }
+    if (d > maxDoor && lines < 2) continue;
+    if (crosses(a, b)) continue;
+    pairs.push({ a, b, d, lines });
   }
   pairs.sort((p, q) => p.d - q.d);
   const used = new Set();
@@ -273,9 +304,74 @@ export function autoOpenings(st) {
     used.add(ka); used.add(kb);
     const w = addWall(st, p.a.id, p.b.id, (p.a.t + p.b.t) / 2);
     if (!w) continue;
-    const wm = p.d * st.scale; // un hueco ancho es un paso, no una puerta con hoja
-    st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: wm, type: wm > 1.15 ? 'open' : 'door', sill: 0, height: 2.1, auto: true });
+    const wm = p.d * st.scale;
+    if (p.lines >= 2) {
+      // dos o más líneas paralelas: acristalado. Hasta 2,4 m es una ventana con alféizar; más, una cristalera.
+      const glassWall = wm > 2.4;
+      st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: wm, type: glassWall ? 'glass' : 'window', sill: glassWall ? 0 : 0.9, height: glassWall ? 2.4 : 1.3, auto: true });
+    } else {
+      // un hueco ancho sin líneas es un paso, no una puerta con hoja
+      st.openings.push({ id: uid(st), wall: w.id, pos: 0.5, width: wm, type: wm > 1.15 ? 'open' : 'door', sill: 0, height: 2.1, auto: true });
+    }
     n++;
+  }
+  return n;
+}
+
+/**
+ * Abre ventanas y cristaleras en muros continuos: donde la banda gruesa del muro se interrumpe y solo
+ * quedan líneas paralelas finas. Solo en fachada (por un lado se llega al exterior sin tocar muros).
+ */
+export function carveWindows(st, evidence, maskAt) {
+  let n = 0;
+  const free = (p, nx, ny, t) => {
+    const x0 = p.x + nx * (t / 2 + 2), y0 = p.y + ny * (t / 2 + 2);
+    return !st.walls.some(w => {
+      const P = st.vertices[w.a], Q = st.vertices[w.b];
+      const ex = Q.x - P.x, ey = Q.y - P.y, den = nx * ey - ny * ex;
+      if (Math.abs(den) < 1e-9) return false;
+      const s = ((P.x - x0) * ey - (P.y - y0) * ex) / den, u = ((P.x - x0) * ny - (P.y - y0) * nx) / den;
+      return s > 0 && u >= -0.02 && u <= 1.02;
+    });
+  };
+  for (const wl of st.walls.slice()) {
+    if (wl.t * st.scale < 0.1) continue; // los tabiques finos no llevan ventanas
+    const g = wallGeom(st, wl), len = Math.floor(g.len);
+    if (len * st.scale < 0.9) continue;
+    const half = Math.max(1, Math.floor(wl.t / 2));
+    const cov = new Float32Array(len);
+    for (let s = 0; s < len; s++) {
+      let hit = 0, tot = 0;
+      for (let o = -half; o <= half; o++) {
+        tot++;
+        if (maskAt(Math.round(g.ax + g.ux * s + g.nx * o), Math.round(g.ay + g.uy * s + g.ny * o))) hit++;
+      }
+      cov[s] = hit / tot;
+    }
+    // media móvil corta y búsqueda de tramos de banda interrumpida
+    const sm = cov.map((_, s) => { let a = 0, c = 0; for (let k = -3; k <= 3; k++) if (s + k >= 0 && s + k < len) { a += cov[s + k]; c++; } return a / c; });
+    const minRun = 0.5 / st.scale, maxRun = 7 / st.scale;
+    let s = 0;
+    while (s < len) {
+      if (sm[s] >= 0.5) { s++; continue; }
+      let e = s;
+      while (e < len && sm[e] < 0.5) e++;
+      const runLen = e - s;
+      if (runLen >= minRun && runLen <= maxRun && s > 0.04 * len && e < 0.96 * len) {
+        const a = { x: g.ax + g.ux * s, y: g.ay + g.uy * s }, b = { x: g.ax + g.ux * e, y: g.ay + g.uy * e };
+        const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        const lines = evidence(a, b, wl.t);
+        const facade = free(mid, g.nx, g.ny, wl.t) || free(mid, -g.nx, -g.ny, wl.t);
+        const pos = (s + runLen / 2) / g.len;
+        const taken = st.openings.some(o => o.wall === wl.id && Math.abs(o.pos - pos) * g.len < (o.width / st.scale + runLen) / 2);
+        if (lines >= 2 && facade && !taken) {
+          const wm = runLen * st.scale, glassWall = wm > 2.4;
+          st.openings.push({ id: uid(st), wall: wl.id, pos, width: wm, type: glassWall ? 'glass' : 'window', sill: glassWall ? 0 : 0.9, height: glassWall ? 2.4 : 1.3, auto: true });
+          n++;
+        }
+      }
+      s = e + 1;
+    }
   }
   return n;
 }
@@ -328,7 +424,7 @@ export function addArcDoors(st, arcs) {
 }
 
 /** Crea el proyecto a partir de muros vectorizados. */
-export function fromVector(g, { scale, imgW, imgH, name, arcs = [] }) {
+export function fromVector(g, { scale, imgW, imgH, name, arcs = [], evidence, maskAt }) {
   const st = newState();
   st.scale = scale; st.imgW = imgW; st.imgH = imgH;
   if (name) st.name = name;
@@ -336,7 +432,8 @@ export function fromVector(g, { scale, imgW, imgH, name, arcs = [] }) {
   g.vertices.forEach((v, i) => { map.set(i, addVertex(st, v.x, v.y)); });
   for (const w of g.walls) addWall(st, map.get(w.a), map.get(w.b), w.t);
   addArcDoors(st, arcs);
-  autoOpenings(st);
+  autoOpenings(st, evidence);
+  if (evidence && maskAt) carveWindows(st, evidence, maskAt);
   return st;
 }
 

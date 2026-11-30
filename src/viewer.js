@@ -139,8 +139,13 @@ export class Viewer {
           frameBox(fr, hh, s0 + fr / 2, sill + hh / 2);
           frameBox(fr, hh, s1 - fr / 2, sill + hh / 2);
           frameBox(wd, fr, (s0 + s1) / 2, top - fr / 2);
-          if (o.type === 'window') {
+          if (o.type === 'window' || o.type === 'glass') {
             frameBox(wd, fr, (s0 + s1) / 2, sill + fr / 2);
+            if (o.type === 'glass') {
+              // cristalera: cristal de suelo a techo dividido en hojas de ~1,2 m
+              const n = Math.max(1, Math.round(wd / 1.2));
+              for (let i = 1; i < n; i++) frameBox(fr * 0.8, hh, s0 + (wd * i) / n, sill + hh / 2);
+            }
             const pane = new THREE.Mesh(new THREE.BoxGeometry(wd - fr, hh - fr, 0.01), glass);
             pane.rotation.y = ang;
             pane.position.set(ax + ux * (s0 + s1) / 2, sill + hh / 2, az + uz * (s0 + s1) / 2);

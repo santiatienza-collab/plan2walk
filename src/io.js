@@ -69,7 +69,7 @@ export function toSVG(st) {
     const g = wallGeom(st, wl), half = o.width / st.scale / 2, cx = g.ax + g.ux * g.len * o.pos, cy = g.ay + g.uy * g.len * o.pos;
     const ang = (Math.atan2(g.uy, g.ux) * 180) / Math.PI;
     body += `<g transform="translate(${f(cx)} ${f(cy)}) rotate(${ang.toFixed(2)})"><rect x="${f(-half)}" y="${f(-wl.t / 2 - 0.3)}" width="${f(half * 2)}" height="${f(wl.t + 0.6)}" fill="#fff" stroke="#2f353d" stroke-width="1.5"/>`;
-    if (o.type === 'window') body += `<line x1="${f(-half)}" y1="0" x2="${f(half)}" y2="0" stroke="#2f353d" stroke-width="1.5"/>`;
+    if (o.type === 'window' || o.type === 'glass') body += `<line x1="${f(-half)}" y1="0" x2="${f(half)}" y2="0" stroke="#2f353d" stroke-width="1.5"/>`;
     if (o.type === 'door') body += `<path d="M ${f(-half)} 0 L ${f(-half)} ${f(half * 2)} A ${f(half * 2)} ${f(half * 2)} 0 0 0 ${f(half)} 0" fill="none" stroke="#2f353d" stroke-width="1"/>`;
     body += '</g>\n';
   }
@@ -101,9 +101,9 @@ export function toDXF(st) {
     const wl = st.walls.find(w => w.id === o.wall);
     if (!wl) continue;
     const g = wallGeom(st, wl), half = o.width / st.scale / 2, cx = g.ax + g.ux * g.len * o.pos, cy = g.ay + g.uy * g.len * o.pos, h = wl.t / 2;
-    const layer = o.type === 'window' ? 'VENTANAS' : 'PUERTAS';
+    const layer = o.type === 'window' || o.type === 'glass' ? 'VENTANAS' : 'PUERTAS';
     for (const s of [-1, 1]) line(layer, cx + g.ux * half * s + g.nx * h, cy + g.uy * half * s + g.ny * h, cx + g.ux * half * s - g.nx * h, cy + g.uy * half * s - g.ny * h);
-    if (o.type === 'window') line(layer, cx - g.ux * half, cy - g.uy * half, cx + g.ux * half, cy + g.uy * half);
+    if (o.type === 'window' || o.type === 'glass') line(layer, cx - g.ux * half, cy - g.uy * half, cx + g.ux * half, cy + g.uy * half);
   }
   for (const it of st.furniture) {
     const a = (it.rot * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a), w = it.w / st.scale / 2, d = it.d / st.scale / 2;

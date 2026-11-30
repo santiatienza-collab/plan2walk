@@ -357,7 +357,7 @@ export class Editor {
     const best = this.#nearestWall(p);
     if (!best) return;
     const type = this.openType;
-    const defs = { door: [0.9, 0, 2.1], window: [1.2, 0.9, 1.2], open: [1.2, 0, 2.1] }[type];
+    const defs = { door: [0.9, 0, 2.1], window: [1.2, 0.9, 1.2], glass: [2.4, 0, 2.4], open: [1.2, 0, 2.1] }[type];
     const id = uid(this.st);
     this.store.change(st => {
       st.openings.push({ id, wall: best.wall.id, pos: Math.max(0.05, Math.min(0.95, best.s)), width: defs[0], type, sill: defs[1], height: defs[2] });
@@ -551,10 +551,16 @@ export class Editor {
       ctx.beginPath();
       ctx.arc(hx, 0, R, closed, open, delta < 0); // recorrido de la hoja
       ctx.stroke();
-    } else if (o.type === 'window') {
+    } else if (o.type === 'window' || o.type === 'glass') {
       ctx.beginPath();
       ctx.rect(-half, -t / 2, half * 2, t);
       ctx.moveTo(-half, 0); ctx.lineTo(half, 0);
+      if (o.type === 'glass') {
+        // cristalera: línea doble y una marca por cada hoja
+        ctx.moveTo(-half, -t / 4); ctx.lineTo(half, -t / 4); ctx.moveTo(-half, t / 4); ctx.lineTo(half, t / 4);
+        const n = Math.max(1, Math.round((o.width) / 1.2));
+        for (let i = 1; i < n; i++) { const x = -half + (half * 2 * i) / n; ctx.moveTo(x, -t / 2); ctx.lineTo(x, t / 2); }
+      }
       ctx.stroke();
     } else {
       ctx.setLineDash([t * 0.4, t * 0.3]);
