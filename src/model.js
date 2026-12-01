@@ -293,6 +293,7 @@ export function autoOpenings(st, evidence) {
     }
     if (d > maxDoor && lines < 2) continue;
     if (crosses(a, b)) continue;
+    if (!bridgeAligned(a, b)) continue;
     pairs.push({ a, b, d, lines });
   }
   pairs.sort((p, q) => p.d - q.d);
@@ -432,6 +433,16 @@ export function addProtrudingWindows(st, inkAt) {
   return n;
 }
 
+/** El tramo (a→b) es horizontal/vertical, o paralelo a la dirección de alguno de los dos muros que une (±4°). */
+function bridgeAligned(a, b) {
+  const ang = Math.atan2(b.y - a.y, b.x - a.x), tol = (4 * Math.PI) / 180;
+  const diff = (p, q) => { const d = Math.abs(((p - q) % Math.PI + Math.PI) % Math.PI); return Math.min(d, Math.PI - d); };
+  // la dirección de un muro solo cuenta si es largo: un tramo corto torcido no marca ninguna dirección
+  const dirs = [0, Math.PI / 2];
+  for (const e of [a, b]) if ((e.len ?? 1e9) >= 4 * e.t) dirs.push(Math.atan2(e.dy, e.dx));
+  return dirs.some(q => diff(ang, q) < tol);
+}
+
 /**
  * Cierra los huecos que quedan sin tratar para que las estancias se puedan medir: los extremos de muro
  * enfrentados se unen con una apertura (puerta, ventana o paso según su ancho y si es fachada), y un extremo
@@ -481,6 +492,7 @@ export function closeGaps(st) {
       // en múltiplos del grosor uniría extremos en diagonal
       if (Math.abs(a.dx * gy - a.dy * gx) > Math.min(1.2 * Math.max(a.t, b.t) + 4, 0.25 * d + 3)) continue;
       if (crosses(a, b, [a.id, b.id])) continue;
+      if (!bridgeAligned(a, b)) continue;
       pairs.push({ a, b, d });
     }
     pairs.sort((p, q) => p.d - q.d);

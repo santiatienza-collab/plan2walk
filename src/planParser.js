@@ -487,6 +487,66 @@ export function darkLines(plan, wallsMask, thr = 140) {
 }
 
 /**
+ * Arcos de puerta dibujados solos (sin la hoja), como en los planos CAD: un trazo cuyos píxeles caen sobre una
+ * circunferencia centrada en una esquina de su recuadro y que abarca ~90°. El centro es la bisagra; el extremo
+ * del arco pegado a un muro es el otro lado del hueco, y el otro extremo marca hacia dónde se abre.
+ */
+export function findPureArcs(lines, wallMask, w, h) {
+  const out = [];
+  const near = dilate(wallMask, w, h, 6);
+  for (const c of components(lines, w, h)) {
+    const bw = c.x1 - c.x0 + 1, bh = c.y1 - c.y0 + 1;
+    if (bw < 18 || bh < 18 || bw > 260 || bh > 260 || bw / bh < 0.75 || bw / bh > 1.33) continue;
+    if (c.cells.length > 3.2 * (bw + bh)) continue; // un arco es un trazo fino, no una mancha
+    const R = (bw + bh) / 2;
+    const pts = c.cells.map(q => [(q % w) + 0.5, ((q / w) | 0) + 0.5]);
+    const corners = [[c.x0, c.y0], [c.x1 + 1, c.y0], [c.x1 + 1, c.y1 + 1], [c.x0, c.y1 + 1]];
+    let best = null;
+    for (const [cx, cy] of corners) {
+      let on = 0, amin = Infinity, amax = -Infinity, pmin = null, pmax = null;
+      const angs = [];
+      for (const [px, py] of pts) {
+        const d = Math.hypot(px - cx, py - cy);
+        if (Math.abs(d - R) <= Math.max(2.5, 0.07 * R)) {
+          on++;
+          const a = Math.atan2(py - cy, px - cx);
+          angs.push(a);
+        }
+      }
+      if (on < 0.8 * pts.length) continue;
+      // abarca ~90° (tramo angular contiguo respecto al centro)
+      angs.sort((x, y) => x - y);
+      let span = angs[angs.length - 1] - angs[0];
+      if (span > Math.PI) { // el tramo cruza ±180°: se mide por el hueco mayor entre ángulos consecutivos
+        let gap = 0;
+        for (let i = 1; i < angs.length; i++) gap = Math.max(gap, angs[i] - angs[i - 1]);
+        gap = Math.max(gap, angs[0] + 2 * Math.PI - angs[angs.length - 1]);
+        span = 2 * Math.PI - gap;
+      }
+      const deg = (span * 180) / Math.PI;
+      if (deg < 68 || deg > 112) continue;
+      for (const [px, py] of pts) {
+        const a = Math.atan2(py - cy, px - cx);
+        if (a < amin) { amin = a; pmin = [px, py]; }
+        if (a > amax) { amax = a; pmax = [px, py]; }
+      }
+      if (!best || on > best.on) best = { cx, cy, on, e1: pmin, e2: pmax };
+    }
+    if (!best) continue;
+    // extremos por ángulo extremo: si el arco cruza ±180° los extremos son los dos puntos más alejados entre sí
+    let e1 = best.e1, e2 = best.e2, dmax = -1;
+    for (const a of [pts[0], ...pts]) for (const b of pts) { const d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (d > dmax) { dmax = d; e1 = a; e2 = b; } }
+    const touch = e => { const i = Math.min(w - 1, Math.max(0, Math.round(e[0]))), j = Math.min(h - 1, Math.max(0, Math.round(e[1]))); return near[j * w + i]; };
+    const t1 = touch(e1), t2 = touch(e2);
+    if (!t1 && !t2) continue; // un arco de puerta termina en el muro
+    const strike = t1 && !t2 ? e1 : t2 && !t1 ? e2 : e1, open = strike === e1 ? e2 : e1;
+    const sx = open[0] - best.cx, sy = open[1] - best.cy, sl = Math.hypot(sx, sy) || 1;
+    out.push({ R, hinge: { x: best.cx, y: best.cy }, strike: { x: strike[0], y: strike[1] }, swing: { x: sx / sl, y: sy / sl } });
+  }
+  return out;
+}
+
+/**
  * Busca arcos de apertura de puertas entre lo que el filtro descartó. Un arco es un cuarto de círculo:
  * tres esquinas de su recuadro tocan trazo y la cuarta (opuesta a la bisagra) queda vacía. La bisagra
  * es la esquina opuesta a la vacía; el lado de la hoja abierta tiene trazo y el lado del hueco no.

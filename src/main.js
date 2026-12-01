@@ -1,7 +1,7 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask, envelopeWalls, lineArtRects, rectsToMask } from './planParser.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask, envelopeWalls, lineArtRects, rectsToMask, findPureArcs } from './planParser.js';
 import { vectorize, vectorizeSegments } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
@@ -172,7 +172,7 @@ function runDetection(initial, name) {
   // los arcos están entre lo descartado y entre las líneas oscuras que no son muro
   const lines = darkLines(plan, walls);
   if (info.arcs) for (let i = 0; i < lines.length; i++) if (info.arcs[i]) lines[i] = 1;
-  const arcs = findDoorArcs(lines, plan.w, plan.h);
+  const arcs = det.cad ? findPureArcs(darkLines(plan, walls), walls, plan.w, plan.h) : findDoorArcs(lines, plan.w, plan.h);
   // banda del muro por su color (sin las líneas negras): se interrumpe donde hay una ventana
   const band = maskByColor(plan, det.color, opts.tol);
   // núcleo macizo del muro (pilares y paños gruesos): las líneas finas de una ventana lo interrumpen
