@@ -282,7 +282,7 @@ export function autoOpenings(st, evidence) {
     const gx = b.x - a.x, gy = b.y - a.y, d = Math.hypot(gx, gy);
     if (d < minGap || d > maxGap) continue;
     if (a.dx * gx / d + a.dy * gy / d < cos || -b.dx * gx / d - b.dy * gy / d < cos) continue;
-    if (Math.abs(a.dx * gy - a.dy * gx) > 0.6 * Math.max(a.t, b.t) + 3) continue;
+    if (Math.abs(a.dx * gy - a.dy * gx) > Math.min(0.6 * Math.max(a.t, b.t) + 3, 0.25 * d + 3)) continue;
     // líneas paralelas dentro del hueco = ventana o cristalera; un hueco sin líneas solo puede ser paso o puerta
     let lines = evidence ? evidence(a, b, (a.t + b.t) / 2) : 0;
     // el acristalado está en la fachada: por un lado del hueco se llega al exterior sin tocar ningún muro.
@@ -476,8 +476,10 @@ export function closeGaps(st) {
       if (a.wall === b.wall) continue;
       const gx = b.x - a.x, gy = b.y - a.y, d = Math.hypot(gx, gy);
       if (d < minGap || d > maxPair) continue;
-      if (a.dx * gx / d + a.dy * gy / d < 0.9 || -b.dx * gx / d - b.dy * gy / d < 0.9) continue;
-      if (Math.abs(a.dx * gy - a.dy * gx) > 1.2 * Math.max(a.t, b.t) + 4) continue;
+      if (a.dx * gx / d + a.dy * gy / d < 0.96 || -b.dx * gx / d - b.dy * gy / d < 0.96) continue;
+      // desalineación lateral pequeña respecto a la longitud del hueco: con muros gruesos una tolerancia fija
+      // en múltiplos del grosor uniría extremos en diagonal
+      if (Math.abs(a.dx * gy - a.dy * gx) > Math.min(1.2 * Math.max(a.t, b.t) + 4, 0.25 * d + 3)) continue;
       if (crosses(a, b, [a.id, b.id])) continue;
       pairs.push({ a, b, d });
     }
@@ -553,6 +555,14 @@ export function addArcDoors(st, arcs) {
     if (d < 0.55 * a.R || d > 1.5 * a.R) continue;
     let wall = st.walls.find(w => (w.a === vh && w.b === vs) || (w.a === vs && w.b === vh));
     if (!wall) {
+      // el muro de la puerta debe seguir un eje o la dirección de un muro vecino; si no, es una unión
+      // inventada entre vértices que no están alineados (frecuente con muros muy gruesos)
+      const ang = Math.atan2(S.y - H.y, S.x - H.x), dirs = [0, Math.PI / 2];
+      for (const w of st.walls) {
+        if ([vh, vs].includes(w.a) || [vh, vs].includes(w.b)) dirs.push(Math.atan2(st.vertices[w.b].y - st.vertices[w.a].y, st.vertices[w.b].x - st.vertices[w.a].x));
+      }
+      const aligned = dirs.some(q => { const df = Math.abs(((ang - q) % Math.PI + Math.PI) % Math.PI); return Math.min(df, Math.PI - df) < (10 * Math.PI) / 180; });
+      if (!aligned) continue;
       const tt = st.walls.filter(w => [vh, vs].includes(w.a) || [vh, vs].includes(w.b)).map(w => w.t);
       wall = addWall(st, vh, vs, tt.length ? tt.reduce((x, y) => x + y, 0) / tt.length : defaultThickness(st));
       if (!wall) continue;

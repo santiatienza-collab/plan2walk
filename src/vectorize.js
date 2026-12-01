@@ -515,7 +515,9 @@ function repairGraph(g) {
       const tw = g.walls[best.ti];
       const H = { x: E.x + dx * Math.max(0, best.s), y: E.y + dy * Math.max(0, best.s) };
       let target;
-      const endTol = (tw.t * 0.9) / best.el;
+      // se une al vértice del extremo solo si está muy cerca; si no, el muro se parte (un vértice lejano sacaría
+      // el muro de su eje cuando es muy grueso)
+      const endTol = Math.max(3, Math.min(tw.t * 0.5, 8)) / best.el;
       if (best.u < endTol) target = tw.a;
       else if (best.u > 1 - endTol) target = tw.b;
       else {
@@ -584,5 +586,33 @@ function cleanGraph(g0) {
   // quitar muros diminutos aislados (restos)
   const deg = degrees(g);
   g.walls = g.walls.filter((wl, k) => !(deg[wl.a] === 1 && deg[wl.b] === 1 && wallLen(g, k) < Math.max(10, 2.2 * wl.t)));
+  return compact(g);
+}
+
+
+/**
+ * Muros directamente desde bandas rectangulares (dibujo lineal CAD): cada banda es un muro con su eje y su
+ * grosor, sin pasar por el esqueleto de píxeles (que acorta las esquinas de las bandas gruesas). Las uniones
+ * se resuelven con la misma limpieza y reparación del grafo. Se descartan las piezas sueltas (mobiliario).
+ */
+export function vectorizeSegments(rects) {
+  const vertices = [], walls = [];
+  for (const r of rects) {
+    const t = Math.max(3, r.pos1 - r.pos0), mid = (r.pos0 + r.pos1) / 2;
+    const a = r.vertical ? { x: mid, y: r.a } : { x: r.a, y: mid }, b = r.vertical ? { x: mid, y: r.b } : { x: r.b, y: mid };
+    vertices.push(a, b);
+    walls.push({ a: vertices.length - 2, b: vertices.length - 1, t });
+  }
+  let g = cleanGraph({ vertices, walls });
+  orthogonalize(g);
+  g = simplifyCollinear(mergeClose(g, 2.5));
+  // solo la estructura principal: componentes conexas con longitud comparable a la mayor
+  const parent = g.vertices.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  for (const wl of g.walls) parent[find(wl.a)] = find(wl.b);
+  const len = new Map();
+  g.walls.forEach((wl, k) => { const root = find(wl.a); len.set(root, (len.get(root) || 0) + wallLen(g, k)); });
+  const maxLen = Math.max(0, ...len.values());
+  g.walls = g.walls.filter(wl => len.get(find(wl.a)) >= 0.2 * maxLen);
   return compact(g);
 }

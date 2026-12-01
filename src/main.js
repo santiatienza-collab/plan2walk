@@ -1,8 +1,8 @@
 import { Viewer } from './viewer.js';
 import { Editor } from './editor2d.js';
 import { Store, FLOORS, WALL_COLORS, fromVector, setScale, setRoomInfo, splitWall, wallGeom, uid } from './model.js';
-import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask, envelopeWalls } from './planParser.js';
-import { vectorize } from './vectorize.js';
+import { loadImage, readImage, detectWall, buildWalls, samplePlan, chooseThin, findDoorArcs, darkLines, maskByColor, openMask, envelopeWalls, lineArtRects, rectsToMask } from './planParser.js';
+import { vectorize, vectorizeSegments } from './vectorize.js';
 import { CATALOG, CATEGORIES } from './furniture.js';
 import { download, safeName, serializeProject, parseProject, encodeShare, decodeShare, toSVG, toDXF } from './io.js';
 
@@ -147,18 +147,28 @@ function gapEvidence(a, b, t) {
   return runs;
 }
 
+/** Máscara de muros según el tipo de plano: dibujo lineal CAD (líneas negras finas) o color/relleno. */
+let cadBand = null;
+function wallsFor(o, info) {
+  if (det.cad) {
+    if (!cadBand || cadBand.plan !== plan) { const rects = lineArtRects(plan); cadBand = { plan, rects, mask: rectsToMask(rects, plan.w, plan.h) }; }
+    return Uint8Array.from(cadBand.mask);
+  }
+  return buildWalls(plan, {
+    color: det.color, tol: o.tol, minSize: o.minSize, thin: o.thin, darkThr: det.darkThr,
+    furniture: o.furniture, onlyMain: o.onlyMain, close: det.darkBg ? 6 : 1,
+  }, info);
+}
+
 function runDetection(initial, name) {
   const info = {};
-  const walls = buildWalls(plan, {
-    color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr,
-    furniture: opts.furniture, onlyMain: opts.onlyMain, close: det.darkBg ? 6 : 1,
-  }, info);
+  const walls = wallsFor(opts, info);
   // planos con habitaciones coloreadas: se completa la envolvente donde la pared es una línea muy fina
   if (det.fills >= 3) {
     const extra = envelopeWalls(plan, det, walls);
     if (extra) for (let i = 0; i < walls.length; i++) if (extra[i]) walls[i] = 1;
   }
-  const g = vectorize(walls, plan.w, plan.h);
+  const g = det.cad ? vectorizeSegments(cadBand.rects) : vectorize(walls, plan.w, plan.h);
   // los arcos están entre lo descartado y entre las líneas oscuras que no son muro
   const lines = darkLines(plan, walls);
   if (info.arcs) for (let i = 0; i < lines.length; i++) if (info.arcs[i]) lines[i] = 1;
@@ -374,7 +384,7 @@ function renderProject(side) {
 function drawPreview() {
   const cv = $('preview');
   if (!cv || !plan) return;
-  const walls = buildWalls(plan, { color: det.color, tol: opts.tol, minSize: opts.minSize, thin: opts.thin, darkThr: det.darkThr, furniture: opts.furniture, onlyMain: opts.onlyMain, close: det.darkBg ? 6 : 1 });
+  const walls = wallsFor(opts, {});
   cv.width = plan.w; cv.height = plan.h;
   const out = new Uint8ClampedArray(plan.data);
   for (let i = 0; i < walls.length; i++) if (walls[i]) { out[i * 4] = 235; out[i * 4 + 1] = 40; out[i * 4 + 2] = 40; }

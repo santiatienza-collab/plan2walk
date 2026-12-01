@@ -222,7 +222,18 @@ export function detectWall(plan, debug) {
   const darkThr = wl >= 150 && Math.max(...color) - Math.min(...color) < 30 && darkN >= n * 0.004 ? DARK : 0;
   // fills: nº de colores de relleno de estancias (plano comercial a color, con muebles dibujados)
   const darkBg = 0.299 * bgc[0] + 0.587 * bgc[1] + 0.114 * bgc[2] < 170; // blueprint: trazos claros sobre fondo oscuro
-  return { color, tol, fills, darkThr, darkBg, fillSet, labels, bg };
+  // dibujo lineal CAD: tinta negra casi toda en trazos finos (poca área sólida), fondo blanco, sin rellenos
+  let cad = false;
+  if (!darkBg && !darkThr && fills === 0 && 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2] < 80) {
+    const ink = inkMask(plan);
+    let ni = 0;
+    for (let i = 0; i < n; i++) ni += ink[i];
+    const solid = open(ink, w, h, 2);
+    let ns = 0;
+    for (let i = 0; i < n; i++) ns += solid[i];
+    cad = ni > 2000 && ns / ni < 0.2;
+  }
+  return { color, tol, fills, darkThr, darkBg, fillSet, labels, bg, cad };
 }
 
 const DARK = 100;
@@ -306,6 +317,161 @@ export function removeDoors(walls, w, h, info) {
 
 /** Apertura morfológica pública (quita lo más fino que 2r+1 px). */
 export const openMask = (mask, w, h, r) => open(mask, w, h, r);
+
+/** Tinta negra neutra del plano (trazos de dibujo lineal). */
+export function inkMask(plan, thr = 150) {
+  const { w, h, data } = plan, out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i++) {
+    const r0 = data[i * 4], g0 = data[i * 4 + 1], b0 = data[i * 4 + 2];
+    if (0.299 * r0 + 0.587 * g0 + 0.114 * b0 < thr && Math.max(r0, g0, b0) - Math.min(r0, g0, b0) < 60) out[i] = 1;
+  }
+  return out;
+}
+
+/** Dilatación 1D (a lo largo de y si vertical, de x si no): 1 si hay algún 1 a distancia <= r. */
+function dil1(src, w, h, r, vertical) {
+  const out = new Uint8Array(w * h), n1 = vertical ? h : w, n2 = vertical ? w : h;
+  const at = (a, b) => (vertical ? b * w + a : a * w + b); // a = línea, b = posición
+  for (let a = 0; a < n2; a++) {
+    const pre = new Int32Array(n1 + 1);
+    for (let b = 0; b < n1; b++) pre[b + 1] = pre[b] + src[at(vertical ? a : b, vertical ? b : a)];
+    for (let b = 0; b < n1; b++) {
+      const lo = Math.max(0, b - r), hi = Math.min(n1, b + r + 1);
+      if (pre[hi] - pre[lo] > 0) out[at(vertical ? a : b, vertical ? b : a)] = 1;
+    }
+  }
+  return out;
+}
+function ero1(src, w, h, r, vertical) {
+  const inv = new Uint8Array(src.length);
+  for (let i = 0; i < inv.length; i++) inv[i] = src[i] ? 0 : 1;
+  const d = dil1(inv, w, h, r, vertical);
+  for (let i = 0; i < d.length; i++) d[i] = d[i] ? 0 : 1;
+  return d;
+}
+/** Marca los píxeles que pertenecen a un tramo de longitud >= minLen a lo largo del eje. */
+function runs1(src, w, h, minLen, vertical) {
+  const out = new Uint8Array(w * h), n1 = vertical ? h : w, n2 = vertical ? w : h;
+  for (let a = 0; a < n2; a++) {
+    let b = 0;
+    while (b < n1) {
+      const idx = k => (vertical ? k * w + a : a * w + k);
+      if (!src[idx(b)]) { b++; continue; }
+      let e = b;
+      while (e < n1 && src[idx(e)]) e++;
+      if (e - b >= minLen) for (let k = b; k < e; k++) out[idx(k)] = 1;
+      b = e;
+    }
+  }
+  return out;
+}
+
+/** Grosor típico del trazo (px): moda de las longitudes de tramo de tinta, de 1 a 10. */
+export function strokeWidth(ink, w, h) {
+  const hist = new Array(12).fill(0);
+  const add = len => { if (len >= 1 && len <= 10) hist[len]++; };
+  for (let y = 0; y < h; y += 2) { let run = 0; for (let x = 0; x <= w; x++) { if (x < w && ink[y * w + x]) run++; else { add(run); run = 0; } } }
+  for (let x = 0; x < w; x += 2) { let run = 0; for (let y = 0; y <= h; y++) { if (y < h && ink[y * w + x]) run++; else { add(run); run = 0; } } }
+  let best = 2, bc = -1;
+  for (let k = 1; k <= 10; k++) if (hist[k] > bc) { bc = hist[k]; best = k; }
+  return best;
+}
+
+/**
+ * Segmentos rectos largos de la tinta, horizontales o verticales. Los tramos de píxeles de filas (o columnas)
+ * contiguas que se solapan se funden en una sola línea. Devuelve { pos, a, b, n } con pos = coordenada
+ * perpendicular media, [a, b] = extensión y n = grosor del trazo.
+ */
+export function extractLines(ink, w, h, L, vertical) {
+  const n1 = vertical ? h : w, n2 = vertical ? w : h;
+  const lines = [];
+  let active = [];
+  for (let a = 0; a < n2; a++) {
+    const segs = [];
+    let b = 0;
+    while (b < n1) {
+      const v = k => ink[vertical ? k * w + a : a * w + k];
+      if (!v(b)) { b++; continue; }
+      let e = b;
+      while (e < n1 && v(e)) e++;
+      if (e - b >= L) segs.push([b, e - 1]);
+      b = e;
+    }
+    const next = [];
+    for (const [s0, s1] of segs) {
+      let host = null;
+      for (const ln of active) {
+        if (ln.last !== a - 1) continue;
+        const ov = Math.min(s1, ln.b) - Math.max(s0, ln.a);
+        if (ov >= 0.5 * Math.min(s1 - s0, ln.b - ln.a)) { host = ln; break; }
+      }
+      if (host) { host.sum += a; host.n++; host.a = Math.min(host.a, s0); host.b = Math.max(host.b, s1); host.last = a; next.push(host); }
+      else { const ln = { sum: a, n: 1, a: s0, b: s1, last: a }; lines.push(ln); next.push(ln); }
+    }
+    active = next;
+  }
+  return lines.map(l => ({ pos: l.sum / l.n, a: l.a, b: l.b, n: l.n }));
+}
+
+/**
+ * Agrupa líneas paralelas próximas y solapadas: dos o más forman un muro hueco. Las líneas sueltas (cotas,
+ * marcos de ventana aislados) se descartan. Devuelve rectángulos { pos0, pos1, a, b } (pos = perpendicular).
+ */
+export function groupWalls(lines, gapMax, minOverlap = 0.4) {
+  const sorted = lines.slice().sort((p, q) => p.pos - q.pos);
+  const groups = [];
+  for (const ln of sorted) {
+    let g = null;
+    for (const cand of groups) {
+      if (ln.pos - cand.maxPos > gapMax + ln.n) continue;
+      if (cand.lines.some(o => Math.min(o.b, ln.b) - Math.max(o.a, ln.a) >= minOverlap * Math.min(o.b - o.a, ln.b - ln.a))) { g = cand; break; }
+    }
+    if (g) { g.lines.push(ln); g.maxPos = Math.max(g.maxPos, ln.pos); }
+    else groups.push({ lines: [ln], maxPos: ln.pos });
+  }
+  const out = [];
+  for (const g of groups) {
+    if (g.lines.length < 2) continue;
+    const pos0 = Math.min(...g.lines.map(l => l.pos - l.n / 2)), pos1 = Math.max(...g.lines.map(l => l.pos + l.n / 2));
+    // extensión: unión de los tramos largos del grupo (un muro con ventanas llega en varios tramos);
+    // los tramos cortos (extensiones de cotas, salientes) no la alargan
+    const longest = Math.max(...g.lines.map(l => l.b - l.a));
+    const big = g.lines.filter(l => l.b - l.a >= 0.3 * longest);
+    out.push({ pos0, pos1, a: Math.min(...big.map(l => l.a)), b: Math.max(...big.map(l => l.b)) });
+  }
+  return out;
+}
+
+/**
+ * Muros de dibujo lineal CAD: cada muro son 2-5 líneas finas paralelas sin relleno. Se buscan los segmentos
+ * rectos largos, se agrupan los paralelos cercanos y se dibuja cada grupo como una banda. Las líneas sueltas
+ * (cotas, texto, extensiones) no forman muro y se descartan.
+ */
+export function lineArtRects(plan) {
+  const { w, h } = plan;
+  const ink = inkMask(plan);
+  const lw = strokeWidth(ink, w, h);
+  const L = Math.max(50, Math.round(Math.min(w, h) * 0.05));
+  const gapMax = Math.max(10, Math.round(7 * lw));
+  const rects = [];
+  for (const vertical of [false, true]) {
+    for (const rc of groupWalls(extractLines(ink, w, h, L, vertical), gapMax)) rects.push({ vertical, ...rc });
+  }
+  return rects;
+}
+
+/** Máscara de píxeles con las bandas de muro de lineArtRects. */
+export function rectsToMask(rects, w, h) {
+  const out = new Uint8Array(w * h);
+  for (const r of rects) {
+    const p0 = Math.max(0, Math.floor(r.pos0)), p1 = Math.min((r.vertical ? w : h) - 1, Math.ceil(r.pos1));
+    const a0 = Math.max(0, r.a), a1 = Math.min((r.vertical ? h : w) - 1, r.b);
+    for (let pp = p0; pp <= p1; pp++) for (let aa = a0; aa <= a1; aa++) out[r.vertical ? aa * w + pp : pp * w + aa] = 1;
+  }
+  return out;
+}
+
+export function lineArtBand(plan) { return rectsToMask(lineArtRects(plan), plan.w, plan.h); }
 
 /** Líneas oscuras del plano que no son muro (arcos de puertas, muebles, texto), separadas de los muros. */
 export function darkLines(plan, wallsMask, thr = 140) {
@@ -415,10 +581,10 @@ export function envelopeWalls(plan, det, walls) {
  *  furniture: quita piezas macizas compactas.
  *  onlyMain: descarta lo que queda fuera de la vivienda (logos, leyendas, miniaturas).
  */
-export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, doors = true, furniture = false, onlyMain = false }, info) {
+export function buildWalls(plan, { color, tol, minSize, thin = 0, close = 1, darkThr = 0, doors = true, furniture = false, onlyMain = false, preMask = null }, info) {
   const { w, h } = plan;
-  let walls = maskByColor(plan, color, tol);
-  if (darkThr) {
+  let walls = preMask ? Uint8Array.from(preMask) : maskByColor(plan, color, tol);
+  if (darkThr && !preMask) {
     // solo el negro pegado a la banda de pared (su contorno o rayado); el de los muebles no
     const near = dilate(open(walls, w, h, 1), w, h, 4), d = plan.data; // ancla: bandas de >= 3 px, no el suavizado de bordes
     const dark = new Uint8Array(walls.length);
